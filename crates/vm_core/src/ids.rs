@@ -4,6 +4,7 @@
 
 #![allow(clippy::result_large_err)]
 
+use alloc::{borrow::ToOwned, string::String};
 use core::fmt;
 use core::str::FromStr;
 
@@ -16,6 +17,16 @@ pub enum IdError {
     NonAscii,
     TooLong,
     BadShape,
+}
+
+impl fmt::Display for IdError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NonAscii => f.write_str("identifier must be ASCII without NUL"),
+            Self::TooLong => f.write_str("identifier too long"),
+            Self::BadShape => f.write_str("invalid identifier"),
+        }
+    }
 }
 
 const MAX_ID_LEN: usize = 256;
@@ -36,7 +47,7 @@ pub fn is_valid_sha256(s: &str) -> bool {
     }
     s.as_bytes()
         .iter()
-        .all(|&b| (b'0'..=b'9').contains(&b) || (b'a'..=b'f').contains(&b))
+        .all(|&b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 /// Token for UnitId/OptionId: ^[A-Za-z0-9_.:-]{1,64}$ (ASCII only)
@@ -47,15 +58,8 @@ pub fn is_valid_token(s: &str) -> bool {
     if len == 0 || len > TOKEN_MAX_LEN || !is_ascii_no_nul(s) {
         return false;
     }
-    bs.iter().all(|&b| {
-        (b'A'..=b'Z').contains(&b)
-            || (b'a'..=b'z').contains(&b)
-            || (b'0'..=b'9').contains(&b)
-            || b == b'_'
-            || b == b'.'
-            || b == b':'
-            || b == b'-'
-    })
+    bs.iter()
+        .all(|&b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.' || b == b':' || b == b'-')
 }
 
 macro_rules! simple_string_newtype {
@@ -63,7 +67,7 @@ macro_rules! simple_string_newtype {
         $(#[$m])*
         #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
         #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
-        #[cfg_attr(feature = "serde", serde(transparent))]
+        #[cfg_attr(feature = "serde", serde(try_from = "String"))]
         pub struct $name(String);
 
         impl $name {
@@ -79,6 +83,13 @@ macro_rules! simple_string_newtype {
             type Error = IdError;
             #[inline]
             fn try_from(value: &str) -> Result<Self, Self::Error> { value.parse() }
+        }
+
+        impl TryFrom<String> for $name {
+            type Error = IdError;
+            fn try_from(value: String) -> Result<Self, Self::Error> {
+                value.parse()
+            }
         }
     }
 }
@@ -97,27 +108,45 @@ simple_string_newtype!(
 impl FromStr for FormulaId {
     type Err = IdError;
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        if !is_ascii_no_nul(s) { return Err(IdError::NonAscii); }
-        if s.len() > MAX_ID_LEN { return Err(IdError::TooLong); }
-        if !is_valid_sha256(s) { return Err(IdError::BadShape); }
+        if !is_ascii_no_nul(s) {
+            return Err(IdError::NonAscii);
+        }
+        if s.len() > MAX_ID_LEN {
+            return Err(IdError::TooLong);
+        }
+        if !is_valid_sha256(s) {
+            return Err(IdError::BadShape);
+        }
         Ok(FormulaId(s.to_owned()))
     }
 }
 impl FormulaId {
-    #[inline] pub fn as_hex(&self) -> &str { &self.0 }
+    #[inline]
+    pub fn as_hex(&self) -> &str {
+        &self.0
+    }
 }
 
 impl FromStr for Sha256 {
     type Err = IdError;
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        if !is_ascii_no_nul(s) { return Err(IdError::NonAscii); }
-        if s.len() > MAX_ID_LEN { return Err(IdError::TooLong); }
-        if !is_valid_sha256(s) { return Err(IdError::BadShape); }
+        if !is_ascii_no_nul(s) {
+            return Err(IdError::NonAscii);
+        }
+        if s.len() > MAX_ID_LEN {
+            return Err(IdError::TooLong);
+        }
+        if !is_valid_sha256(s) {
+            return Err(IdError::BadShape);
+        }
         Ok(Sha256(s.to_owned()))
     }
 }
 impl Sha256 {
-    #[inline] pub fn as_hex(&self) -> &str { &self.0 }
+    #[inline]
+    pub fn as_hex(&self) -> &str {
+        &self.0
+    }
 }
 
 // === Token IDs: UnitId, OptionId (no prefixes) ===
@@ -134,9 +163,15 @@ simple_string_newtype!(
 impl FromStr for UnitId {
     type Err = IdError;
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        if !is_ascii_no_nul(s) { return Err(IdError::NonAscii); }
-        if s.len() > MAX_ID_LEN { return Err(IdError::TooLong); }
-        if !is_valid_token(s) { return Err(IdError::BadShape); }
+        if !is_ascii_no_nul(s) {
+            return Err(IdError::NonAscii);
+        }
+        if s.len() > MAX_ID_LEN {
+            return Err(IdError::TooLong);
+        }
+        if !is_valid_token(s) {
+            return Err(IdError::BadShape);
+        }
         Ok(UnitId(s.to_owned()))
     }
 }
@@ -144,10 +179,22 @@ impl FromStr for UnitId {
 impl FromStr for OptionId {
     type Err = IdError;
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        if !is_ascii_no_nul(s) { return Err(IdError::NonAscii); }
-        if s.len() > MAX_ID_LEN { return Err(IdError::TooLong); }
-        if !is_valid_token(s) { return Err(IdError::BadShape); }
+        if !is_ascii_no_nul(s) {
+            return Err(IdError::NonAscii);
+        }
+        if s.len() > MAX_ID_LEN {
+            return Err(IdError::TooLong);
+        }
+        if !is_valid_token(s) {
+            return Err(IdError::BadShape);
+        }
         Ok(OptionId(s.to_owned()))
+    }
+}
+
+impl AsRef<UnitId> for UnitId {
+    fn as_ref(&self) -> &Self {
+        self
     }
 }
 
@@ -168,25 +215,23 @@ simple_string_newtype!(
 
 #[inline]
 fn is_res_shape(s: &str) -> bool {
-    s.len() == 4 + HEX64_LEN
-        && s.as_bytes().get(0..4) == Some(b"RES:")
-        && is_valid_sha256(&s[4..])
+    s.len() == 4 + HEX64_LEN && s.as_bytes().get(0..4) == Some(b"RES:") && is_valid_sha256(&s[4..])
 }
 
 #[inline]
 fn is_fr_shape(s: &str) -> bool {
-    s.len() == 3 + HEX64_LEN
-        && s.as_bytes().get(0..3) == Some(b"FR:")
-        && is_valid_sha256(&s[3..])
+    s.len() == 3 + HEX64_LEN && s.as_bytes().get(0..3) == Some(b"FR:") && is_valid_sha256(&s[3..])
 }
 
 /// Strict RFC3339 "YYYY-MM-DDTHH:MM:SSZ"
 #[inline]
 fn is_rfc3339_utc_20(ts: &str) -> bool {
     let b = ts.as_bytes();
-    if b.len() != 20 { return false; }
+    if b.len() != 20 {
+        return false;
+    }
     // YYYY-MM-DDTHH:MM:SSZ
-    let digits = |r: core::ops::Range<usize>| b[r].iter().all(|&c| (b'0'..=b'9').contains(&c));
+    let digits = |r: core::ops::Range<usize>| b[r].iter().all(u8::is_ascii_digit);
     digits(0..4)
         && b[4] == b'-'
         && digits(5..7)
@@ -204,47 +249,79 @@ fn is_rfc3339_utc_20(ts: &str) -> bool {
 #[inline]
 fn is_run_shape(s: &str) -> bool {
     // "RUN:" + ts(20) + "-" + hex64
-    if s.len() != 4 + 20 + 1 + HEX64_LEN { return false; }
+    if s.len() != 4 + 20 + 1 + HEX64_LEN {
+        return false;
+    }
     let b = s.as_bytes();
-    if b.get(0..4) != Some(b"RUN:") { return false; }
+    if b.get(0..4) != Some(b"RUN:") {
+        return false;
+    }
     let ts = &s[4..24];
-    if !is_rfc3339_utc_20(ts) { return false; }
-    if b[24] != b'-' { return false; }
+    if !is_rfc3339_utc_20(ts) {
+        return false;
+    }
+    if b[24] != b'-' {
+        return false;
+    }
     is_valid_sha256(&s[25..])
 }
 
 impl FromStr for ResultId {
     type Err = IdError;
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        if !is_ascii_no_nul(s) { return Err(IdError::NonAscii); }
-        if s.len() > MAX_ID_LEN { return Err(IdError::TooLong); }
-        if !is_res_shape(s) { return Err(IdError::BadShape); }
+        if !is_ascii_no_nul(s) {
+            return Err(IdError::NonAscii);
+        }
+        if s.len() > MAX_ID_LEN {
+            return Err(IdError::TooLong);
+        }
+        if !is_res_shape(s) {
+            return Err(IdError::BadShape);
+        }
         Ok(ResultId(s.to_owned()))
     }
 }
 impl ResultId {
-    #[inline] pub fn as_hex(&self) -> &str { &self.0[4..] }
+    #[inline]
+    pub fn as_hex(&self) -> &str {
+        &self.0[4..]
+    }
 }
 
 impl FromStr for FrontierMapId {
     type Err = IdError;
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        if !is_ascii_no_nul(s) { return Err(IdError::NonAscii); }
-        if s.len() > MAX_ID_LEN { return Err(IdError::TooLong); }
-        if !is_fr_shape(s) { return Err(IdError::BadShape); }
+        if !is_ascii_no_nul(s) {
+            return Err(IdError::NonAscii);
+        }
+        if s.len() > MAX_ID_LEN {
+            return Err(IdError::TooLong);
+        }
+        if !is_fr_shape(s) {
+            return Err(IdError::BadShape);
+        }
         Ok(FrontierMapId(s.to_owned()))
     }
 }
 impl FrontierMapId {
-    #[inline] pub fn as_hex(&self) -> &str { &self.0[3..] }
+    #[inline]
+    pub fn as_hex(&self) -> &str {
+        &self.0[3..]
+    }
 }
 
 impl FromStr for RunId {
     type Err = IdError;
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        if !is_ascii_no_nul(s) { return Err(IdError::NonAscii); }
-        if s.len() > MAX_ID_LEN { return Err(IdError::TooLong); }
-        if !is_run_shape(s) { return Err(IdError::BadShape); }
+        if !is_ascii_no_nul(s) {
+            return Err(IdError::NonAscii);
+        }
+        if s.len() > MAX_ID_LEN {
+            return Err(IdError::TooLong);
+        }
+        if !is_run_shape(s) {
+            return Err(IdError::BadShape);
+        }
         Ok(RunId(s.to_owned()))
     }
 }
@@ -263,10 +340,11 @@ impl RunId {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::format;
 
     #[test]
     fn sha_and_formula() {
-        let hex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcd";
+        let hex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
         assert!(is_valid_sha256(hex));
         let fid: FormulaId = hex.parse().unwrap();
         assert_eq!(fid.as_hex(), hex);
@@ -282,7 +360,12 @@ mod tests {
             let _u: UnitId = ok.parse().unwrap();
             let _o: OptionId = ok.parse().unwrap();
         }
-        for bad in ["", " ", "é", "toolong_________________________________________________________________"] {
+        for bad in [
+            "",
+            " ",
+            "é",
+            "toolong_________________________________________________________________",
+        ] {
             assert!(!is_valid_token(bad));
             assert!(bad.parse::<UnitId>().is_err());
         }
@@ -290,13 +373,13 @@ mod tests {
 
     #[test]
     fn res_fr_run() {
-        let hex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcd";
+        let hex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
         let res_s = format!("RES:{hex}");
-        let fr_s  = format!("FR:{hex}");
+        let fr_s = format!("FR:{hex}");
         let run_s = format!("RUN:2025-08-12T14:00:00Z-{hex}");
 
         let res: ResultId = res_s.parse().unwrap();
-        let fr:  FrontierMapId = fr_s.parse().unwrap();
+        let fr: FrontierMapId = fr_s.parse().unwrap();
         let run: RunId = run_s.parse().unwrap();
 
         assert_eq!(res.as_hex(), hex);
@@ -312,7 +395,8 @@ mod tests {
         assert!("RES:DEADBEAF".parse::<ResultId>().is_err());
         assert!("FR:0123XYZ...".parse::<FrontierMapId>().is_err());
         assert!("RUN:2025-08-12T14:00:00-0123".parse::<RunId>().is_err()); // missing Z and '-'
-        assert!("RUN:2025-08-12 14:00:00Z-".to_string() + hex
-            .as_str()).parse::<RunId>().is_err(); // space instead of 'T'
+        assert!(format!("RUN:2025-08-12 14:00:00Z-{hex}")
+            .parse::<RunId>()
+            .is_err());
     }
 }

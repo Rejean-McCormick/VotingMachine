@@ -111,9 +111,7 @@ fn check_scale_and_caps(
         // All sums must be zero in a unit with no valid ballots.
         // Use a saturating accumulation to avoid overflow traps while
         // still conveying a witness total in the error payload.
-        let non_zero_total = scores
-            .values()
-            .fold(0u64, |acc, &x| acc.saturating_add(x));
+        let non_zero_total = scores.values().fold(0u64, |acc, &x| acc.saturating_add(x));
         if non_zero_total != 0 {
             return Err(TabError::InconsistentTurnout { non_zero_total });
         }

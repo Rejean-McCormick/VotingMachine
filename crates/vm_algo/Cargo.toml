@@ -25,7 +25,3 @@ frontier    = []
 
 [dependencies]
 vm_core = { path = "../vm_core" }  # RNG and rounding come from vm_core
-
-[dev-dependencies]
-proptest    = "1"      # property tests
-rand_chacha = "0.3"    # tests only; runtime RNG is vm_core::rng

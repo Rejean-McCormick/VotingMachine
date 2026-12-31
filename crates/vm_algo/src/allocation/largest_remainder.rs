@@ -17,10 +17,6 @@
 //! Determinism:
 //! - No RNG or policy here (S4); deterministic tie-breaking only.
 
-#![cfg_attr(not(feature = "std"), no_std)]
-
-extern crate alloc;
-
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
@@ -74,13 +70,17 @@ pub fn allocate_largest_remainder_with_order(
     // Sum floors and compare to target seats.
     let sum_floors: u128 = alloc.values().map(|&s| s as u128).sum();
 
-    if sum_floors < seats as u128 {
-        // Assign remaining seats by static LR ranking (deterministic).
-        let needed = (seats as u128 - sum_floors) as u32;
-        distribute_leftovers(needed, &mut alloc, &remainders, scores, canonical_order);
-    } else if sum_floors > seats as u128 {
-        // Imperiali edge (or degenerate quota): remove seats based on inverse LR ranking.
-        trim_over_allocation(seats, &mut alloc, &remainders, scores, canonical_order);
+    match sum_floors.cmp(&u128::from(seats)) {
+        core::cmp::Ordering::Less => {
+            // Assign remaining seats by static LR ranking (deterministic).
+            let needed = (seats as u128 - sum_floors) as u32;
+            distribute_leftovers(needed, &mut alloc, &remainders, scores, canonical_order);
+        }
+        core::cmp::Ordering::Greater => {
+            // Imperiali edge (or degenerate quota): remove seats based on inverse LR ranking.
+            trim_over_allocation(seats, &mut alloc, &remainders, scores, canonical_order);
+        }
+        core::cmp::Ordering::Equal => {}
     }
 
     // Always recompute final sum to avoid stale assertions.
@@ -96,7 +96,11 @@ pub fn allocate_largest_remainder_with_order(
 fn compute_quota(total: u128, seats: u128, quota: QuotaKind) -> u128 {
     match quota {
         QuotaKind::Hare => {
-            if seats == 0 { 0 } else { total / seats }
+            if seats == 0 {
+                0
+            } else {
+                total / seats
+            }
         }
         QuotaKind::Droop => {
             // floor(V/(m+1)) + 1 ; m>0 guaranteed by caller
@@ -125,7 +129,11 @@ fn floors_and_remainders(
         } else {
             let f128 = v128 / q;
             // Saturate to u32::MAX; in practice seats bound this far below.
-            let f = if f128 > (u32::MAX as u128) { u32::MAX } else { f128 as u32 };
+            let f = if f128 > (u32::MAX as u128) {
+                u32::MAX
+            } else {
+                f128 as u32
+            };
             let r = v128 % q;
             floors.insert(id.clone(), f);
             rems.insert(id.clone(), r);
@@ -170,14 +178,12 @@ fn distribute_leftovers(
 
     ranking.sort_by(|a, b| {
         // r desc, score desc, canonical asc (or OptionId asc if no canonical index)
-        b.1.cmp(&a.1)
-            .then_with(|| b.2.cmp(&a.2))
-            .then_with(|| {
-                match (a.3, b.3) {
-                    (usize::MAX, usize::MAX) => a.0.cmp(&b.0), // fall back to OptionId
-                    (ia, ib) => ia.cmp(&ib),
-                }
-            })
+        b.1.cmp(&a.1).then_with(|| b.2.cmp(&a.2)).then_with(|| {
+            match (a.3, b.3) {
+                (usize::MAX, usize::MAX) => a.0.cmp(&b.0), // fall back to OptionId
+                (ia, ib) => ia.cmp(&ib),
+            }
+        })
     });
 
     if ranking.is_empty() {
@@ -225,24 +231,23 @@ fn trim_over_allocation(
     // Consider only options with at least one seat.
     let mut ranking: Vec<(OptionId, u128, u64, usize)> = alloc
         .iter()
-        .filter_map(|(id, &s)| (s > 0).then(|| {
+        .filter(|(_, seats)| **seats > 0)
+        .map(|(id, _)| {
             let r = *remainders.get(id).unwrap_or(&0);
             let sc = *scores.get(id).unwrap_or(&0);
             let ix = order_ix.get(id).cloned().unwrap_or(usize::MAX);
             (id.clone(), r, sc, ix)
-        }))
+        })
         .collect();
 
     ranking.sort_by(|a, b| {
         // r asc, score asc, canonical asc (or OptionId asc if no canonical index)
-        a.1.cmp(&b.1)
-            .then_with(|| a.2.cmp(&b.2))
-            .then_with(|| {
-                match (a.3, b.3) {
-                    (usize::MAX, usize::MAX) => a.0.cmp(&b.0), // fall back to OptionId
-                    (ia, ib) => ia.cmp(&ib),
-                }
-            })
+        a.1.cmp(&b.1).then_with(|| a.2.cmp(&b.2)).then_with(|| {
+            match (a.3, b.3) {
+                (usize::MAX, usize::MAX) => a.0.cmp(&b.0), // fall back to OptionId
+                (ia, ib) => ia.cmp(&ib),
+            }
+        })
     });
 
     if ranking.is_empty() {

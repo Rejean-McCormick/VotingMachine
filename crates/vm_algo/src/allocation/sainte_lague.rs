@@ -19,12 +19,7 @@ extern crate alloc;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
-use vm_core::{
-    entities::OptionItem,
-    ids::OptionId,
-    rng::TieRng,
-    variables::TiePolicy,
-};
+use vm_core::{entities::OptionItem, ids::OptionId, rng::TieRng, variables::TiePolicy};
 
 #[derive(Debug)]
 pub enum AllocError {
@@ -169,7 +164,13 @@ fn next_award(
             .into_iter()
             .next()
             // Practically unreachable if caller checked eligibility; still pick first canonical option deterministically.
-            .unwrap_or_else(|| options.first().expect("options cannot be empty").option_id.clone());
+            .unwrap_or_else(|| {
+                options
+                    .first()
+                    .expect("options cannot be empty")
+                    .option_id
+                    .clone()
+            });
     }
 
     // Resolve tie per policy.
@@ -177,7 +178,7 @@ fn next_award(
         TiePolicy::StatusQuo => deterministic_pick(&best_ids, options), // no SQ flag → deterministic
         TiePolicy::DeterministicOrder => deterministic_pick(&best_ids, options),
         TiePolicy::Random => {
-            if let Some(mut rng) = rng {
+            if let Some(rng) = rng {
                 // Consume exactly k draws for a k-way tie; winner is min by (draw, option_id).
                 let mut best: Option<(u64, &OptionId)> = None;
                 for oid in &best_ids {
@@ -220,5 +221,9 @@ fn deterministic_pick(tied: &[OptionId], options: &[OptionItem]) -> OptionId {
         }
     }
     // Fallback: pick first canonical option (should not be needed).
-    options.first().expect("options cannot be empty").option_id.clone()
+    options
+        .first()
+        .expect("options cannot be empty")
+        .option_id
+        .clone()
 }

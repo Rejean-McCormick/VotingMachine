@@ -4,6 +4,7 @@
 
 #![allow(clippy::result_large_err)]
 
+use alloc::{string::String, vec::Vec};
 use core::cmp::Ordering;
 use core::fmt;
 
@@ -61,7 +62,10 @@ impl DivisionRegistry {
         }
         // Canonicalize order
         sort_units_by_id(&mut units);
-        Ok(Self { schema_version, units })
+        Ok(Self {
+            schema_version,
+            units,
+        })
     }
 
     /// Read-only view of all units.
@@ -213,6 +217,7 @@ pub fn sort_options_canonical(opts: &mut [OptionItem]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::vec;
 
     fn uid(s: &str) -> UnitId {
         s.parse().unwrap()
@@ -241,7 +246,13 @@ mod tests {
         let o3 = OptionItem::new(oid("Z"), "Zed".into(), 2).unwrap();
         let o1 = OptionItem::new(oid("A"), "Alpha".into(), 0).unwrap();
         let o2 = OptionItem::new(oid("B"), "Bravo".into(), 1).unwrap();
-        let mut u = Unit::new(uid("U1"), "Unit".into(), false, vec![o3.clone(), o2.clone(), o1.clone()]).unwrap();
+        let u = Unit::new(
+            uid("U1"),
+            "Unit".into(),
+            false,
+            vec![o3.clone(), o2.clone(), o1.clone()],
+        )
+        .unwrap();
         // Canonical order check: (order_index, option_id)
         assert_eq!(u.options[0].option_id, oid("A"));
         assert_eq!(u.options[1].option_id, oid("B"));
@@ -255,8 +266,20 @@ mod tests {
 
     #[test]
     fn registry_new_and_lookup() {
-        let u1 = Unit::new(uid("A"), "A".into(), false, vec![OptionItem::new(oid("X"), "X".into(), 1).unwrap()]).unwrap();
-        let u2 = Unit::new(uid("B"), "B".into(), true,  vec![OptionItem::new(oid("Y"), "Y".into(), 0).unwrap()]).unwrap();
+        let u1 = Unit::new(
+            uid("A"),
+            "A".into(),
+            false,
+            vec![OptionItem::new(oid("X"), "X".into(), 1).unwrap()],
+        )
+        .unwrap();
+        let u2 = Unit::new(
+            uid("B"),
+            "B".into(),
+            true,
+            vec![OptionItem::new(oid("Y"), "Y".into(), 0).unwrap()],
+        )
+        .unwrap();
         let reg = DivisionRegistry::new("1.0".into(), vec![u2.clone(), u1.clone()]).unwrap();
 
         // Sorted by unit_id
@@ -282,6 +305,9 @@ mod tests {
             OptionItem::new(oid("C"), "C".into(), 1).unwrap(),
         ];
         sort_options_canonical(&mut v);
-        assert_eq!(v.iter().map(|o| o.option_id.as_str()).collect::<Vec<_>>(), ["A", "B", "C"]);
+        assert_eq!(
+            v.iter().map(|o| o.option_id.as_str()).collect::<Vec<_>>(),
+            ["A", "B", "C"]
+        );
     }
 }

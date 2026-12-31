@@ -15,12 +15,7 @@
 //
 // NOTE: Adjust crate paths if your tree differs.
 
-#![cfg_attr(not(feature = "std"), no_std)]
-
-extern crate alloc;
-
 use alloc::collections::{BTreeMap, BTreeSet};
-use alloc::vec::Vec;
 
 use vm_core::{
     ids::OptionId,
@@ -56,9 +51,14 @@ pub enum MmpError {
 ///
 /// Domain: upstream typically enforces `p ≤ 60` and strictly `< 100`.
 /// Returns a **Result** to avoid lossy sentinels.
-pub fn compute_total_from_share_result(local_total: u32, topup_share_pct: u8) -> Result<u32, MmpError> {
+pub fn compute_total_from_share_result(
+    local_total: u32,
+    topup_share_pct: u8,
+) -> Result<u32, MmpError> {
     if topup_share_pct >= 100 {
-        return Err(MmpError::InvalidTopupSharePct { pct: topup_share_pct });
+        return Err(MmpError::InvalidTopupSharePct {
+            pct: topup_share_pct,
+        });
     }
     let num: i128 = (local_total as i128) * 100;
     let den: i128 = i128::from(100u8.saturating_sub(topup_share_pct)).max(1);
@@ -83,6 +83,7 @@ pub fn compute_total_from_share(local_total: u32, topup_share_pct: u8) -> u32 {
 ///
 /// - D’Hondt: d(s) = s + 1
 /// - Sainte-Laguë (plain): d(s) = 2*s + 1
+///
 /// (If you support "modified Sainte-Laguë", adapt the s==0 divisor externally.)
 #[inline]
 pub fn divisor(method: AllocationMethod, s_assigned: u32) -> u128 {
@@ -97,17 +98,10 @@ pub fn divisor(method: AllocationMethod, s_assigned: u32) -> u128 {
 /// Returns `core::cmp::Ordering`.
 #[inline]
 pub fn cmp_quotients(v1: u64, d1: u128, v2: u64, d2: u128) -> core::cmp::Ordering {
-    use core::cmp::Ordering;
     // d1, d2 must be ≥ 1 by construction.
     let left = (v1 as u128).saturating_mul(d2);
     let right = (v2 as u128).saturating_mul(d1);
-    if left < right {
-        Ordering::Less
-    } else if left > right {
-        Ordering::Greater
-    } else {
-        Ordering::Equal
-    }
+    left.cmp(&right)
 }
 
 /// Build the union set of option IDs present across inputs (stable set).
@@ -119,13 +113,13 @@ pub fn union_option_ids(
 ) -> BTreeSet<OptionId> {
     let mut set = BTreeSet::new();
     for k in a.keys() {
-        set.insert(*k);
+        set.insert(k.clone());
     }
     for k in b.keys() {
-        set.insert(*k);
+        set.insert(k.clone());
     }
     for k in c.keys() {
-        set.insert(*k);
+        set.insert(k.clone());
     }
     set
 }
@@ -133,12 +127,12 @@ pub fn union_option_ids(
 /// Seed a map for all options in `ids` with an initial value.
 #[inline]
 pub fn seed_map_u32(ids: &BTreeSet<OptionId>, init: u32) -> BTreeMap<OptionId, u32> {
-    ids.iter().copied().map(|k| (k, init)).collect()
+    ids.iter().cloned().map(|k| (k, init)).collect()
 }
 
 /// Sum values in a map (u32 → u128 accumulator).
 #[inline]
-pub fn sum_map_u32(map: &BTreeMap<OptionId, u32>) => u128 {
+pub fn sum_map_u32(map: &BTreeMap<OptionId, u32>) -> u128 {
     map.values().fold(0u128, |acc, &v| acc + (v as u128))
 }
 // crates/vm_algo/src/allocation/mmp.rs
@@ -155,15 +149,7 @@ pub fn sum_map_u32(map: &BTreeMap<OptionId, u32>) => u128 {
 //
 // NOTE: Adjust types/paths in Part 1 if your repo differs.
 
-use core::cmp::Ordering;
-use alloc::collections::{BTreeMap, BTreeSet};
-use alloc::vec::Vec;
-
-use crate::allocation::mmp::{
-    divisor, cmp_quotients, MmpError
-};
-use vm_core::ids::OptionId;
-use vm_core::variables::AllocationMethod;
+use core::cmp::{max, Ordering};
 
 /// Build registry order index: `OptionId -> order_index`.
 /// Duplicate options are treated as a logic error (debug-asserted); the first
@@ -172,11 +158,11 @@ use vm_core::variables::AllocationMethod;
 pub fn build_order_index(options: &[OptionId]) -> BTreeMap<OptionId, usize> {
     let mut seen = BTreeSet::new();
     let mut idx = BTreeMap::new();
-    for (i, &opt) in options.iter().enumerate() {
-        let first = seen.insert(opt);
+    for (i, opt) in options.iter().enumerate() {
+        let first = seen.insert(opt.clone());
         debug_assert!(first, "Duplicate OptionId in registry slice: {:?}", opt);
         // First occurrence wins deterministically; repeated inserts overwrite with same i anyway.
-        idx.insert(opt, i);
+        idx.insert(opt.clone(), i);
     }
     idx
 }
@@ -188,17 +174,17 @@ fn round_robin_even_distribution(
     options: &[OptionId],
 ) -> BTreeMap<OptionId, u32> {
     let n = options.len() as u32;
-    let mut out: BTreeMap<OptionId, u32> = options.iter().copied().map(|k| (k, 0)).collect();
+    let mut out: BTreeMap<OptionId, u32> = options.iter().cloned().map(|k| (k, 0)).collect();
     if n == 0 || total_seats == 0 {
         return out;
     }
     // Base quota and remainder
     let base = total_seats / n;
-    let rem  = total_seats % n;
+    let rem = total_seats % n;
 
     // Everyone gets the base
-    for &opt in options.iter() {
-        *out.get_mut(&opt).unwrap() = base;
+    for opt in options {
+        *out.get_mut(opt).unwrap() = base;
     }
     // First `rem` options in registry order get one extra, deterministically
     for opt in options.iter().take(rem as usize) {
@@ -222,15 +208,15 @@ pub fn apportion_targets(
     method: AllocationMethod,
 ) -> BTreeMap<OptionId, u32> {
     // Seed output with all registry options
-    let mut alloc: BTreeMap<OptionId, u32> = options.iter().copied().map(|k| (k, 0u32)).collect();
+    let mut alloc: BTreeMap<OptionId, u32> = options.iter().cloned().map(|k| (k, 0u32)).collect();
     if total_seats == 0 || options.is_empty() {
         return alloc;
     }
 
     // Sum votes (u128 accumulator) to detect all-zero corner case
     let mut sum_votes: u128 = 0;
-    for &opt in options.iter() {
-        sum_votes = sum_votes.saturating_add(u128::from(*vote_totals.get(&opt).unwrap_or(&0)));
+    for opt in options {
+        sum_votes = sum_votes.saturating_add(u128::from(*vote_totals.get(opt).unwrap_or(&0)));
     }
     if sum_votes == 0 {
         return round_robin_even_distribution(total_seats, options);
@@ -241,22 +227,24 @@ pub fn apportion_targets(
 
     // Seat-by-seat assignment
     for _seat in 0..total_seats {
-        let mut best: Option<(OptionId, u64, u128, usize)> = None;
-        for &opt in options.iter() {
-            let v = *vote_totals.get(&opt).unwrap_or(&0);
-            let s = *alloc.get(&opt).unwrap_or(&0);
+        let mut best: Option<(&OptionId, u64, u128, usize)> = None;
+        for opt in options {
+            let v = *vote_totals.get(opt).unwrap_or(&0);
+            let s = *alloc.get(opt).unwrap_or(&0);
             let d = divisor(method, s);
 
             match best {
-                None => best = Some((opt, v, d, *order_index.get(&opt).unwrap())),
+                None => best = Some((opt, v, d, *order_index.get(opt).unwrap())),
                 Some((b_opt, b_v, b_d, b_ord)) => {
                     // Compare quotients v/d vs b_v/b_d
                     match cmp_quotients(v, d, b_v, b_d) {
-                        Ordering::Greater => best = Some((opt, v, d, *order_index.get(&opt).unwrap())),
+                        Ordering::Greater => {
+                            best = Some((opt, v, d, *order_index.get(opt).unwrap()))
+                        }
                         Ordering::Less => { /* keep best */ }
                         Ordering::Equal => {
                             // Tie: lower registry order wins; then lower OptionId
-                            let ord = *order_index.get(&opt).unwrap();
+                            let ord = *order_index.get(opt).unwrap();
                             if ord < b_ord || (ord == b_ord && opt < b_opt) {
                                 best = Some((opt, v, d, ord));
                             }
@@ -267,7 +255,7 @@ pub fn apportion_targets(
         }
 
         if let Some((winner, _, _, _)) = best {
-            if let Some(x) = alloc.get_mut(&winner) {
+            if let Some(x) = alloc.get_mut(winner) {
                 *x = x.saturating_add(1);
             }
         } else {
@@ -293,17 +281,6 @@ pub fn apportion_targets(
 // - Integer-first logic; deterministic tie-breaks via registry order then OptionId.
 // - Returns Result to surface impossible growth cases (e.g., locals with zero votes).
 
-use alloc::collections::{BTreeMap, BTreeSet};
-use alloc::vec::Vec;
-use core::cmp::max;
-
-use crate::allocation::mmp::{
-    apportion_targets, build_order_index, cmp_quotients, divisor, union_option_ids, MmpError,
-    MmpOutcome,
-};
-use vm_core::ids::OptionId;
-use vm_core::variables::{AllocationMethod, OverhangPolicy, TotalSeatsModel};
-
 /// Given intended `targets` and `local_seats`, compute top-ups and apply the
 /// chosen overhang policy/model. When policy requires re-apportionment or
 /// house-size expansion, uses `method_for_targets` on `vote_totals`.
@@ -320,10 +297,10 @@ pub fn compute_topups_and_apply_overhang(
     vote_totals: &BTreeMap<OptionId, u64>,
 ) -> Result<MmpOutcome, MmpError> {
     // Build a stable set of all option IDs present across inputs + registry.
-    let opt_map: BTreeMap<OptionId, u8> = options.iter().copied().map(|k| (k, 0)).collect();
+    let opt_map: BTreeMap<OptionId, u8> = options.iter().cloned().map(|k| (k, 0)).collect();
     let mut all_ids: BTreeSet<OptionId> = union_option_ids(targets, local_seats, &opt_map);
     for k in vote_totals.keys() {
-        all_ids.insert(*k);
+        all_ids.insert(k.clone());
     }
 
     // Sums (128-bit to avoid overflow)
@@ -341,11 +318,11 @@ pub fn compute_topups_and_apply_overhang(
         let t = *targets.get(k).unwrap_or(&0);
         let l = *local_seats.get(k).unwrap_or(&0);
         if t >= l {
-            deficits.insert(*k, t - l);
-            overhangs.insert(*k, 0);
+            deficits.insert(k.clone(), t - l);
+            overhangs.insert(k.clone(), 0);
         } else {
-            deficits.insert(*k, 0);
-            overhangs.insert(*k, l - t);
+            deficits.insert(k.clone(), 0);
+            overhangs.insert(k.clone(), l - t);
         }
     }
 
@@ -364,8 +341,8 @@ pub fn compute_topups_and_apply_overhang(
                 let up = *deficits.get(k).unwrap_or(&0);
                 let l = *local_seats.get(k).unwrap_or(&0);
                 let oh = *overhangs.get(k).unwrap_or(&0);
-                topups.insert(*k, up);
-                finals.insert(*k, l.saturating_add(up));
+                topups.insert(k.clone(), up);
+                finals.insert(k.clone(), l.saturating_add(up));
                 t_eff = t_eff.saturating_add(u128::from(oh));
             }
 
@@ -376,25 +353,25 @@ pub fn compute_topups_and_apply_overhang(
                 effective_total_seats: (t_eff.min(u32::MAX as u128)) as u32,
                 overhang_by_option: overhangs,
             };
-            debug_assert!(sum_map_equals(&outcome.finals) == outcome.effective_total_seats as u128);
+            debug_assert!(sum_map_u32(&outcome.finals) == outcome.effective_total_seats as u128);
             Ok(outcome)
         }
 
         OverhangPolicy::CompensateOthers => {
             // Fixed house size = T (the given targets' total). Pool = max(T - Σ locals, 0).
-            let T: u32 = (target_sum.min(u32::MAX as u128)) as u32;
+            let total_seats = target_sum.min(u32::MAX as u128) as u32;
             let local_total_u32: u32 = (local_sum.min(u32::MAX as u128)) as u32;
-            let pool: u32 = T.saturating_sub(local_total_u32);
+            let pool = total_seats.saturating_sub(local_total_u32);
 
             // Assign pool seats to **non-overhang** options (deficit > 0) via highest-averages,
             // capped to each option's deficit.
             let mut assigned: BTreeMap<OptionId, u32> =
-                all_ids.iter().copied().map(|k| (k, 0u32)).collect();
+                all_ids.iter().cloned().map(|k| (k, 0u32)).collect();
 
             if pool > 0 {
                 for _ in 0..pool {
                     // Pick best eligible option deterministically.
-                    let mut best: Option<(OptionId, u64, u128, usize)> = None;
+                    let mut best: Option<(&OptionId, u64, u128, usize)> = None;
                     for id in all_ids.iter() {
                         let cap = *deficits.get(id).unwrap_or(&0);
                         let already = *assigned.get(id).unwrap_or(&0);
@@ -407,20 +384,20 @@ pub fn compute_topups_and_apply_overhang(
                         match best {
                             None => {
                                 let ord = *order_index.get(id).unwrap_or(&usize::MAX);
-                                best = Some((*id, v, d, ord));
+                                best = Some((id, v, d, ord));
                             }
                             Some((b_id, b_v, b_d, b_ord)) => {
                                 use core::cmp::Ordering::*;
                                 match cmp_quotients(v, d, b_v, b_d) {
                                     Greater => {
                                         let ord = *order_index.get(id).unwrap_or(&usize::MAX);
-                                        best = Some((*id, v, d, ord));
+                                        best = Some((id, v, d, ord));
                                     }
                                     Less => {}
                                     Equal => {
                                         let ord = *order_index.get(id).unwrap_or(&usize::MAX);
-                                        if ord < b_ord || (ord == b_ord && *id < b_id) {
-                                            best = Some((*id, v, d, ord));
+                                        if ord < b_ord || (ord == b_ord && id < b_id) {
+                                            best = Some((id, v, d, ord));
                                         }
                                     }
                                 }
@@ -429,7 +406,7 @@ pub fn compute_topups_and_apply_overhang(
                     }
 
                     if let Some((pick, _, _, _)) = best {
-                        if let Some(x) = assigned.get_mut(&pick) {
+                        if let Some(x) = assigned.get_mut(pick) {
                             *x = x.saturating_add(1);
                         }
                     } else {
@@ -445,21 +422,21 @@ pub fn compute_topups_and_apply_overhang(
             for k in all_ids.iter() {
                 let add = *assigned.get(k).unwrap_or(&0);
                 let l = *local_seats.get(k).unwrap_or(&0);
-                topups.insert(*k, add);
-                finals.insert(*k, l.saturating_add(add));
+                topups.insert(k.clone(), add);
+                finals.insert(k.clone(), l.saturating_add(add));
             }
 
             let outcome = MmpOutcome {
                 targets: targets.clone(),
                 topups,
                 finals,
-                effective_total_seats: T,
+                effective_total_seats: total_seats,
                 overhang_by_option: overhangs,
             };
             // In a perfect fill, Σ finals == T + Σ overhang? Here finals excludes explicit overhang bump;
             // with fixed house, Σ finals should equal max(T, Σ locals) but we set pool = T - Σ locals,
             // so Σ finals == T (or less if deficits < pool and we broke early).
-            debug_assert!(sum_map_equals(&outcome.finals) as u32 <= outcome.effective_total_seats);
+            debug_assert!(sum_map_u32(&outcome.finals) as u32 <= outcome.effective_total_seats);
             Ok(outcome)
         }
 
@@ -471,11 +448,13 @@ pub fn compute_topups_and_apply_overhang(
                 let l = *local_seats.get(id).unwrap_or(&0);
                 let v = *vote_totals.get(id).unwrap_or(&0);
                 if l > 0 && v == 0 {
-                    return Err(MmpError::NoViableApportionment { option_id: *id });
+                    return Err(MmpError::NoViableApportionment {
+                        option_id: id.clone(),
+                    });
                 }
             }
 
-            let mut T: u32 = max(
+            let mut total_seats = max(
                 (target_sum.min(u32::MAX as u128)) as u32,
                 (local_sum.min(u32::MAX as u128)) as u32,
             );
@@ -486,7 +465,7 @@ pub fn compute_topups_and_apply_overhang(
             let cap: u32 = u32::MAX; // natural hard cap
 
             loop {
-                let t_k = apportion_targets(T, options, vote_totals, method_for_targets);
+                let t_k = apportion_targets(total_seats, options, vote_totals, method_for_targets);
 
                 // Check feasibility: apportionment meets or exceeds locals component-wise.
                 let mut ok = true;
@@ -510,41 +489,37 @@ pub fn compute_topups_and_apply_overhang(
                         let l = *local_seats.get(id).unwrap_or(&0);
                         let t = *t_k.get(id).unwrap_or(&0);
                         let up = t.saturating_sub(l);
-                        topups.insert(*id, up);
-                        finals.insert(*id, t);
-                        new_targets.insert(*id, t);
-                        zeros.insert(*id, 0);
+                        topups.insert(id.clone(), up);
+                        finals.insert(id.clone(), t);
+                        new_targets.insert(id.clone(), t);
+                        zeros.insert(id.clone(), 0);
                     }
 
                     let outcome = MmpOutcome {
                         targets: new_targets,
                         topups,
                         finals,
-                        effective_total_seats: T,
+                        effective_total_seats: total_seats,
                         overhang_by_option: zeros, // by construction, zero overhang
                     };
-                    debug_assert!(sum_map_equals(&outcome.finals) as u32 == outcome.effective_total_seats);
+                    debug_assert!(
+                        sum_map_u32(&outcome.finals) as u32 == outcome.effective_total_seats
+                    );
                     return Ok(outcome);
                 }
 
                 // Grow T and continue.
-                if T == cap {
+                if total_seats == cap {
                     // Should be unreachable given the early zero-vote guard.
                     return Err(MmpError::NoViableApportionment {
-                        option_id: *all_ids.iter().next().unwrap(), // placeholder
+                        option_id: all_ids.iter().next().unwrap().clone(), // placeholder
                     });
                 }
-                T = T.saturating_add(1);
+                total_seats = total_seats.saturating_add(1);
                 iters = iters.saturating_add(1);
                 // Optional: break after very large search to avoid CPU blowups in adversarial inputs.
-                // if iters > 10_000_000 { return Err(MmpError::NoViableApportionment { option_id: *all_ids.iter().next().unwrap() }); }
+                // if iters > 10_000_000 { return Err(MmpError::NoViableApportionment { option_id: all_ids.iter().next().unwrap().clone() }); }
             }
         }
     }
-}
-
-/// Sum helper (u32 values) → u128 total.
-#[inline]
-fn sum_map_equals(map: &BTreeMap<OptionId, u32>) -> u128 {
-    map.values().fold(0u128, |acc, &v| acc + (v as u128))
 }

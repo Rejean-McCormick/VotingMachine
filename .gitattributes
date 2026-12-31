@@ -37,7 +37,7 @@ artifacts/**/*.json        text eol=lf
 *.tar.gz       binary
 *.tgz          binary
 *.wasm         binary
-*.mbtiles      binary   # map tiles DB
+*.mbtiles      binary
 *.ttf          binary
 *.otf          binary
 *.woff         binary

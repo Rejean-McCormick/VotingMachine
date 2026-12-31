@@ -146,27 +146,10 @@ PY
         pass_filenames: false
         entry: bash -lc 'cargo test --locked --workspace'
 
-      # Determinism smoke: run one Annex B fixture twice with the same seed and compare bytes
+      # Rebuild canonical artifacts from fixed, already-tabulated inputs.
       - id: determinism-smoke
-        name: Determinism smoke (double-run VM-TST-001)
+        name: Artifact determinism
         language: system
         stages: [push]
         pass_filenames: false
-        entry: bash -lc '
-          set -euo pipefail;
-          FIX="fixtures/annex_b/VM-TST-001/manifest.json"
-          if [ ! -f "$FIX" ]; then
-            echo "determinism-smoke: $FIX not found; skipping." >&2; exit 0
-          fi
-          BIN="${BIN:-vm_cli}"
-          if ! command -v "$BIN" >/dev/null 2>&1; then
-            echo "determinism-smoke: $BIN not found in PATH; skipping." >&2; exit 0
-          fi
-          SEED="${VM_SEED:-42}"
-          A="artifacts/prepush/a"; B="artifacts/prepush/b"
-          rm -rf "$A" "$B"; mkdir -p "$A" "$B"
-          CARGO_NET_OFFLINE="${CARGO_NET_OFFLINE:-1}" "$BIN" run --manifest "$FIX" --output "$A" --rng-seed "$SEED"
-          CARGO_NET_OFFLINE="${CARGO_NET_OFFLINE:-1}" "$BIN" run --manifest "$FIX" --output "$B" --rng-seed "$SEED"
-          cmp -s "$A/result.json"     "$B/result.json"
-          cmp -s "$A/run_record.json" "$B/run_record.json"
-        '
+        entry: cargo test --locked --offline -p vm_pipeline --test artifact_determinism

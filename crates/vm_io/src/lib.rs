@@ -9,9 +9,6 @@
 
 #![forbid(unsafe_code)]
 
-use std::fmt;
-
-use serde::{de::Error as _, Deserialize, Serialize};
 use thiserror::Error;
 
 /// Unified error for vm_io (used by canonical_json/manifest/hasher/schema).
@@ -23,10 +20,7 @@ pub enum IoError {
 
     /// JSON serialization/deserialization errors with an optional JSON Pointer.
     #[error("json error at {pointer}: {msg}")]
-    Json {
-        pointer: String,
-        msg: String,
-    },
+    Json { pointer: String, msg: String },
 
     /// Hashing-related errors (e.g., feature disabled, read failures).
     #[error("hash error: {0}")]
@@ -67,20 +61,14 @@ impl From<serde_json::Error> for IoError {
      - src/canonical_json.rs
      - src/hasher.rs
      - src/manifest.rs
-     - src/schema.rs
    Remove ALL inline duplicates to prevent drift.
 ------------------------------------------------------------------------- */
 
+#[cfg(feature = "serde")]
 pub mod canonical_json;
+#[cfg(feature = "serde")]
 pub mod hasher;
 pub mod manifest;
-pub mod schema;
-//! crates/vm_io/src/lib.rs — Part 2/2
-//! Prelude & convenience wrappers. Keep this file minimal; real logic lives in submodules.
-
-#![forbid(unsafe_code)]
-
-use crate::IoError;
 
 /* ---------------- Convenience: fallible hash wrapper ----------------
    Rationale: some historical implementations returned an empty string when the
@@ -90,13 +78,14 @@ use crate::IoError;
 
 /// Compute SHA-256 hex of `bytes` or return an error when hashing is unavailable.
 pub fn try_sha256_hex(bytes: &[u8]) -> Result<String, IoError> {
-    #[cfg(feature = "hash")]
+    #[cfg(all(feature = "hash", feature = "serde"))]
     {
         Ok(crate::hasher::sha256_hex(bytes))
     }
-    #[cfg(not(feature = "hash"))]
+    #[cfg(not(all(feature = "hash", feature = "serde")))]
     {
-        Err(IoError::Hash("hash feature disabled".into()))
+        let _ = bytes;
+        Err(IoError::Hash("hash and serde features are required".into()))
     }
 }
 
@@ -117,16 +106,16 @@ pub fn looks_like_url_strict(s: &str) -> bool {
 ------------------------------------------------- */
 
 pub mod prelude {
-    pub use crate::{IoError, IoResult, looks_like_url_strict, try_sha256_hex};
+    pub use crate::{looks_like_url_strict, try_sha256_hex, IoError, IoResult};
 
     // Re-export modules (callers can choose granular imports from here)
-    pub use crate::canonical_json;
-    pub use crate::hasher;
     pub use crate::manifest;
-    pub use crate::schema;
+    #[cfg(feature = "serde")]
+    pub use crate::{canonical_json, hasher};
 
     // Commonly used items (stable symbols used across the workspace)
-    pub use crate::canonical_json::to_canonical_bytes;
-    #[cfg(feature = "hash")]
+    #[cfg(feature = "serde")]
+    pub use crate::canonical_json::to_canonical_json_bytes as to_canonical_bytes;
+    #[cfg(all(feature = "hash", feature = "serde"))]
     pub use crate::hasher::sha256_hex;
 }

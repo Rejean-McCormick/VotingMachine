@@ -9,7 +9,6 @@ use alloc::string::String;
 use vm_core::{
     ids::UnitId,
     rounding::ge_percent, // integer test: a/b >= p%
-    variables::Params,
 };
 
 // ---------------- Types -------------------------------------------------------------------------
@@ -79,24 +78,6 @@ pub trait GatesFrontierParamView {
     fn frontier_island_rule_ferry_allowed_048(&self) -> bool;
 }
 
-// Blanket impl forwards to `Params`. Implement the getters in vm_core.
-impl GatesFrontierParamView for Params {
-    #[inline] fn quorum_global_pct_020(&self) -> u8 { self.quorum_global_pct_020() }
-    #[inline] fn quorum_per_unit_pct_021(&self) -> u8 { self.quorum_per_unit_pct_021() }
-    #[inline] fn national_majority_pct_022(&self) -> u8 { self.national_majority_pct_022() }
-    #[inline] fn regional_majority_pct_023(&self) -> u8 { self.regional_majority_pct_023() }
-    #[inline] fn double_majority_enabled_024(&self) -> bool { self.double_majority_enabled_024() }
-    #[inline] fn symmetry_enabled_025(&self) -> bool { self.symmetry_enabled_025() }
-    #[inline] fn symmetry_breaks_due_to_exceptions_029(&self) -> bool { self.symmetry_breaks_due_to_exceptions_029() }
-
-    #[inline] fn frontier_mode_is_none_040(&self) -> bool { self.frontier_mode_is_none_040() }
-    #[inline] fn frontier_bands_042(&self) -> alloc::vec::Vec<(u8, u8, String)> { self.frontier_bands_042() }
-    #[inline] fn frontier_allow_land_047(&self) -> bool { self.frontier_allow_land_047() }
-    #[inline] fn frontier_allow_bridge_047(&self) -> bool { self.frontier_allow_bridge_047() }
-    #[inline] fn frontier_allow_water_047(&self) -> bool { self.frontier_allow_water_047() }
-    #[inline] fn frontier_island_rule_ferry_allowed_048(&self) -> bool { self.frontier_island_rule_ferry_allowed_048() }
-}
-
 // ---------------- Gates (020–029; majority uses valid_ballots as denominator) -------------------
 
 /// Apply quorum + majority (+ optional double-majority & symmetry) deterministically.
@@ -137,7 +118,8 @@ pub fn apply_decision_gates(inp: &GateInputs, p: &impl GatesFrontierParamView) -
             }
             regions += 1;
             let s_r = *inp.region_support_for_change.get(rid).unwrap_or(&0);
-            if ge_percent(s_r, *v_r, p.regional_majority_pct_023()) {
+            if ge_percent(s_r.into(), (*v_r).into(), p.regional_majority_pct_023()).unwrap_or(false)
+            {
                 passed += 1;
             }
         }
@@ -179,7 +161,8 @@ pub fn apply_decision_gates(inp: &GateInputs, p: &impl GatesFrontierParamView) -
 /// turnout ≥ cutoff? (a/b ≥ p%)
 #[inline]
 fn compute_quorum_national(ballots_cast: u64, eligible_roll: u64, cutoff_pct: u8) -> bool {
-    eligible_roll > 0 && ge_percent(ballots_cast, eligible_roll, cutoff_pct)
+    eligible_roll > 0
+        && ge_percent(ballots_cast.into(), eligible_roll.into(), cutoff_pct).unwrap_or(false)
 }
 
 /// For each unit, test turnout ≥ cutoff and return the pass set.
@@ -192,7 +175,7 @@ fn compute_quorum_per_unit(
     let mut out = BTreeSet::new();
     for (u, roll) in unit_eligible_roll {
         let cast = *unit_ballots_cast.get(u).unwrap_or(&0);
-        if *roll > 0 && ge_percent(cast, *roll, cutoff_pct) {
+        if *roll > 0 && ge_percent(cast.into(), (*roll).into(), cutoff_pct).unwrap_or(false) {
             out.insert(u.clone());
         }
     }
@@ -201,8 +184,18 @@ fn compute_quorum_per_unit(
 
 /// approval majority is approvals_for_change / valid_ballots ≥ cutoff (fixed denominator).
 #[inline]
-fn national_approval_majority(valid_ballots: u64, approvals_for_change: u64, cutoff_pct: u8) -> bool {
-    valid_ballots > 0 && ge_percent(approvals_for_change, valid_ballots, cutoff_pct)
+fn national_approval_majority(
+    valid_ballots: u64,
+    approvals_for_change: u64,
+    cutoff_pct: u8,
+) -> bool {
+    valid_ballots > 0
+        && ge_percent(
+            approvals_for_change.into(),
+            valid_ballots.into(),
+            cutoff_pct,
+        )
+        .unwrap_or(false)
 }
 
 // --------- Frontier types (used in part 2) -----------------------------------------------------
@@ -307,7 +300,11 @@ pub fn map_frontier(inp: &FrontierInputs, p: &impl GatesFrontierParamView) -> Fr
 
     // Assign statuses from observed support.
     for u in &inp.units_all {
-        let (num, den) = inp.unit_support_for_change.get(u).copied().unwrap_or((0, 0));
+        let (num, den) = inp
+            .unit_support_for_change
+            .get(u)
+            .copied()
+            .unwrap_or((0, 0));
         let pct_tenths: u16 = if den == 0 {
             0
         } else {
@@ -379,9 +376,9 @@ pub fn map_frontier(inp: &FrontierInputs, p: &impl GatesFrontierParamView) -> Fr
             // Undirected: consider both orientations.
             if a == u || b == u {
                 let v = if a == u { b } else { a };
-                if let Some(g) = out.units.get(v) {
+                if inp.units_all.contains(v) {
                     neighbors_total += 1;
-                    if g.status == fu.status {
+                    if by_status[&fu.status].contains(v) {
                         neighbors_same += 1;
                     }
                 }
@@ -463,7 +460,7 @@ fn contiguous_components(
 
 fn summarize_frontier(mut out: FrontierOut) -> FrontierOut {
     // Fill summary counts and booleans.
-    for (_, u) in &out.units {
+    for u in out.units.values() {
         *out.summary.band_counts.entry(u.status.clone()).or_insert(0) += 1;
         if u.flags.mediation_flagged {
             out.summary.mediation_units += 1;
@@ -492,74 +489,148 @@ mod tests {
     // Baseline policy: DM on; frontier bands [0..49]=hold, [50..100]=change; only Land allowed.
     struct PBase;
     impl GatesFrontierParamView for PBase {
-        fn quorum_global_pct_020(&self) -> u8 { 50 }
-        fn quorum_per_unit_pct_021(&self) -> u8 { 40 }
-        fn national_majority_pct_022(&self) -> u8 { 55 }
-        fn regional_majority_pct_023(&self) -> u8 { 55 }
-        fn double_majority_enabled_024(&self) -> bool { true }
-        fn symmetry_enabled_025(&self) -> bool { false }
-        fn symmetry_breaks_due_to_exceptions_029(&self) -> bool { false }
+        fn quorum_global_pct_020(&self) -> u8 {
+            50
+        }
+        fn quorum_per_unit_pct_021(&self) -> u8 {
+            40
+        }
+        fn national_majority_pct_022(&self) -> u8 {
+            55
+        }
+        fn regional_majority_pct_023(&self) -> u8 {
+            55
+        }
+        fn double_majority_enabled_024(&self) -> bool {
+            true
+        }
+        fn symmetry_enabled_025(&self) -> bool {
+            false
+        }
+        fn symmetry_breaks_due_to_exceptions_029(&self) -> bool {
+            false
+        }
 
-        fn frontier_mode_is_none_040(&self) -> bool { false }
+        fn frontier_mode_is_none_040(&self) -> bool {
+            false
+        }
         fn frontier_bands_042(&self) -> alloc::vec::Vec<(u8, u8, alloc::string::String)> {
             vec![(0, 49, "hold".into()), (50, 100, "change".into())]
         }
-        fn frontier_allow_land_047(&self) -> bool { true }
-        fn frontier_allow_bridge_047(&self) -> bool { false }
-        fn frontier_allow_water_047(&self) -> bool { false }
-        fn frontier_island_rule_ferry_allowed_048(&self) -> bool { false }
+        fn frontier_allow_land_047(&self) -> bool {
+            true
+        }
+        fn frontier_allow_bridge_047(&self) -> bool {
+            false
+        }
+        fn frontier_allow_water_047(&self) -> bool {
+            false
+        }
+        fn frontier_island_rule_ferry_allowed_048(&self) -> bool {
+            false
+        }
     }
 
     // Frontier mode = none
     struct PNone;
     impl GatesFrontierParamView for PNone {
-        fn quorum_global_pct_020(&self) -> u8 { 50 }
-        fn quorum_per_unit_pct_021(&self) -> u8 { 40 }
-        fn national_majority_pct_022(&self) -> u8 { 55 }
-        fn regional_majority_pct_023(&self) -> u8 { 55 }
-        fn double_majority_enabled_024(&self) -> bool { true }
-        fn symmetry_enabled_025(&self) -> bool { false }
-        fn symmetry_breaks_due_to_exceptions_029(&self) -> bool { false }
+        fn quorum_global_pct_020(&self) -> u8 {
+            50
+        }
+        fn quorum_per_unit_pct_021(&self) -> u8 {
+            40
+        }
+        fn national_majority_pct_022(&self) -> u8 {
+            55
+        }
+        fn regional_majority_pct_023(&self) -> u8 {
+            55
+        }
+        fn double_majority_enabled_024(&self) -> bool {
+            true
+        }
+        fn symmetry_enabled_025(&self) -> bool {
+            false
+        }
+        fn symmetry_breaks_due_to_exceptions_029(&self) -> bool {
+            false
+        }
 
-        fn frontier_mode_is_none_040(&self) -> bool { true }
+        fn frontier_mode_is_none_040(&self) -> bool {
+            true
+        }
         fn frontier_bands_042(&self) -> alloc::vec::Vec<(u8, u8, alloc::string::String)> {
             vec![(0, 49, "hold".into()), (50, 100, "change".into())]
         }
-        fn frontier_allow_land_047(&self) -> bool { true }
-        fn frontier_allow_bridge_047(&self) -> bool { false }
-        fn frontier_allow_water_047(&self) -> bool { false }
-        fn frontier_island_rule_ferry_allowed_048(&self) -> bool { false }
+        fn frontier_allow_land_047(&self) -> bool {
+            true
+        }
+        fn frontier_allow_bridge_047(&self) -> bool {
+            false
+        }
+        fn frontier_allow_water_047(&self) -> bool {
+            false
+        }
+        fn frontier_island_rule_ferry_allowed_048(&self) -> bool {
+            false
+        }
     }
 
     // Ferry allowed (adds Bridge/Water even if 047 denied them)
     struct PWaterFerry;
     impl GatesFrontierParamView for PWaterFerry {
-        fn quorum_global_pct_020(&self) -> u8 { 50 }
-        fn quorum_per_unit_pct_021(&self) -> u8 { 40 }
-        fn national_majority_pct_022(&self) -> u8 { 55 }
-        fn regional_majority_pct_023(&self) -> u8 { 55 }
-        fn double_majority_enabled_024(&self) -> bool { true }
-        fn symmetry_enabled_025(&self) -> bool { false }
-        fn symmetry_breaks_due_to_exceptions_029(&self) -> bool { false }
+        fn quorum_global_pct_020(&self) -> u8 {
+            50
+        }
+        fn quorum_per_unit_pct_021(&self) -> u8 {
+            40
+        }
+        fn national_majority_pct_022(&self) -> u8 {
+            55
+        }
+        fn regional_majority_pct_023(&self) -> u8 {
+            55
+        }
+        fn double_majority_enabled_024(&self) -> bool {
+            true
+        }
+        fn symmetry_enabled_025(&self) -> bool {
+            false
+        }
+        fn symmetry_breaks_due_to_exceptions_029(&self) -> bool {
+            false
+        }
 
-        fn frontier_mode_is_none_040(&self) -> bool { false }
+        fn frontier_mode_is_none_040(&self) -> bool {
+            false
+        }
         fn frontier_bands_042(&self) -> alloc::vec::Vec<(u8, u8, alloc::string::String)> {
             vec![(0, 49, "hold".into()), (50, 100, "change".into())]
         }
-        fn frontier_allow_land_047(&self) -> bool { true }
-        fn frontier_allow_bridge_047(&self) -> bool { false }
-        fn frontier_allow_water_047(&self) -> bool { false }
-        fn frontier_island_rule_ferry_allowed_048(&self) -> bool { true }
+        fn frontier_allow_land_047(&self) -> bool {
+            true
+        }
+        fn frontier_allow_bridge_047(&self) -> bool {
+            false
+        }
+        fn frontier_allow_water_047(&self) -> bool {
+            false
+        }
+        fn frontier_island_rule_ferry_allowed_048(&self) -> bool {
+            true
+        }
     }
 
     // --- Gates ---------------------------------------------------------------------------------
 
     #[test]
     fn quorum_and_majority_and_double_majority() {
-        let mut gi = GateInputs::default();
-        gi.nat_ballots_cast = 600;
-        gi.nat_eligible_roll = 1000; // 60% >= 50% → quorum_national true
-        gi.nat_valid_ballots = 500;
+        let mut gi = GateInputs {
+            nat_ballots_cast: 600,
+            nat_eligible_roll: 1000, // 60% >= 50% → quorum_national true
+            nat_valid_ballots: 500,
+            ..Default::default()
+        };
 
         // per-unit quorum: U1 passes (40%), U2 fails (0%)
         gi.unit_eligible_roll.insert(uid("U1"), 100);
@@ -592,10 +663,12 @@ mod tests {
 
     #[test]
     fn double_majority_no_regions_treated_as_pass() {
-        let mut gi = GateInputs::default();
-        gi.nat_ballots_cast = 500;
-        gi.nat_eligible_roll = 800;
-        gi.nat_valid_ballots = 400;
+        let mut gi = GateInputs {
+            nat_ballots_cast: 500,
+            nat_eligible_roll: 800,
+            nat_valid_ballots: 400,
+            ..Default::default()
+        };
         gi.unit_support_for_change.insert(uid("U1"), 240); // 60%
 
         let p = PBase;
@@ -631,7 +704,8 @@ mod tests {
         fi.unit_support_for_change.insert(a.clone(), (60, 100));
         fi.unit_support_for_change.insert(b.clone(), (60, 100));
         fi.unit_support_for_change.insert(c.clone(), (60, 100));
-        fi.adjacency.push((b.clone(), c.clone(), FrontierEdge::Land));
+        fi.adjacency
+            .push((b.clone(), c.clone(), FrontierEdge::Land));
 
         let out = map_frontier(&fi, &PBase);
 
@@ -660,8 +734,10 @@ mod tests {
         fi.unit_support_for_change.insert(d.clone(), (40, 100)); // hold
         fi.unit_support_for_change.insert(e.clone(), (60, 100)); // change
         fi.unit_support_for_change.insert(f.clone(), (60, 100)); // change
-        fi.adjacency.push((d.clone(), e.clone(), FrontierEdge::Land));
-        fi.adjacency.push((d.clone(), f.clone(), FrontierEdge::Land));
+        fi.adjacency
+            .push((d.clone(), e.clone(), FrontierEdge::Land));
+        fi.adjacency
+            .push((d.clone(), f.clone(), FrontierEdge::Land));
 
         let out = map_frontier(&fi, &PBase);
 
@@ -680,7 +756,8 @@ mod tests {
         fi.units_all.extend([g.clone(), h.clone()]);
         fi.unit_support_for_change.insert(g.clone(), (60, 100));
         fi.unit_support_for_change.insert(h.clone(), (60, 100));
-        fi.adjacency.push((g.clone(), h.clone(), FrontierEdge::Water));
+        fi.adjacency
+            .push((g.clone(), h.clone(), FrontierEdge::Water));
 
         let out = map_frontier(&fi, &PWaterFerry);
 
@@ -699,7 +776,8 @@ mod tests {
         fi.units_all.extend([j.clone(), k.clone()]);
         fi.unit_support_for_change.insert(j.clone(), (60, 100));
         fi.unit_support_for_change.insert(k.clone(), (60, 100));
-        fi.adjacency.push((j.clone(), k.clone(), FrontierEdge::Land));
+        fi.adjacency
+            .push((j.clone(), k.clone(), FrontierEdge::Land));
         fi.protected_units.insert(k.clone());
 
         let out = map_frontier(&fi, &PBase);

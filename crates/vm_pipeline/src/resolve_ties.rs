@@ -85,19 +85,6 @@ pub fn label_decisiveness_cfg(
     }
 }
 
-/// Convenience entry that reads VM-VAR-062 from Params.
-pub fn label_decisiveness(
-    legit: &LegitimacyReport,
-    national_margin_pp: i32,
-    frontier_flags: Option<&FrontierFlags>,
-    params: &vm_core::variables::Params,
-) -> DecisivenessLabel {
-    let cfg = LabelConfig {
-        decisive_margin_pp: params.decisive_margin_pp(),
-    };
-    label_decisiveness_cfg(legit, national_margin_pp, frontier_flags, cfg)
-}
-
 //
 // Internal helpers (pure)
 //
@@ -131,7 +118,14 @@ mod tests {
     #[test]
     fn gates_fail_yields_invalid() {
         let legit = lr(false, &["Quorum.NationalBelowThreshold"]);
-        let out = label_decisiveness_cfg(&legit, 10, None, LabelConfig { decisive_margin_pp: 5 });
+        let out = label_decisiveness_cfg(
+            &legit,
+            10,
+            None,
+            LabelConfig {
+                decisive_margin_pp: 5,
+            },
+        );
         assert_eq!(out.label, Label::Invalid);
         assert_eq!(out.reason, "Quorum.NationalBelowThreshold");
     }
@@ -139,7 +133,14 @@ mod tests {
     #[test]
     fn margin_below_threshold_is_marginal() {
         let legit = lr(true, &[]);
-        let out = label_decisiveness_cfg(&legit, 4, None, LabelConfig { decisive_margin_pp: 5 });
+        let out = label_decisiveness_cfg(
+            &legit,
+            4,
+            None,
+            LabelConfig {
+                decisive_margin_pp: 5,
+            },
+        );
         assert_eq!(out.label, Label::Marginal);
         assert_eq!(out.reason, "margin_below_threshold");
     }
@@ -147,7 +148,14 @@ mod tests {
     #[test]
     fn equal_to_threshold_is_decisive_when_no_risk() {
         let legit = lr(true, &[]);
-        let out = label_decisiveness_cfg(&legit, 5, None, LabelConfig { decisive_margin_pp: 5 });
+        let out = label_decisiveness_cfg(
+            &legit,
+            5,
+            None,
+            LabelConfig {
+                decisive_margin_pp: 5,
+            },
+        );
         assert_eq!(out.label, Label::Decisive);
         assert_eq!(out.reason, "margin_meets_threshold");
     }
@@ -155,8 +163,19 @@ mod tests {
     #[test]
     fn frontier_risk_forces_marginal() {
         let legit = lr(true, &[]);
-        let ff = FrontierFlags { mediation_flagged: true, enclave: false, protected_override_used: false };
-        let out = label_decisiveness_cfg(&legit, 12, Some(&ff), LabelConfig { decisive_margin_pp: 5 });
+        let ff = FrontierFlags {
+            mediation_flagged: true,
+            enclave: false,
+            protected_override_used: false,
+        };
+        let out = label_decisiveness_cfg(
+            &legit,
+            12,
+            Some(&ff),
+            LabelConfig {
+                decisive_margin_pp: 5,
+            },
+        );
         assert_eq!(out.label, Label::Marginal);
         assert_eq!(out.reason, "frontier_risk_flags_present");
     }
@@ -164,7 +183,14 @@ mod tests {
     #[test]
     fn fallback_reason_when_missing() {
         let legit = lr(false, &[]);
-        let out = label_decisiveness_cfg(&legit, 0, None, LabelConfig { decisive_margin_pp: 0 });
+        let out = label_decisiveness_cfg(
+            &legit,
+            0,
+            None,
+            LabelConfig {
+                decisive_margin_pp: 0,
+            },
+        );
         assert_eq!(out.label, Label::Invalid);
         assert_eq!(out.reason, "gates_failed");
     }
