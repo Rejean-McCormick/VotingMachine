@@ -37,42 +37,82 @@ pub struct Allocation {
 
 pub mod tabulation {
     // File modules (actual implementations)
-    pub mod plurality;
     pub mod approval;
-    pub mod score;
-    pub mod ranked_irv;
+    pub mod plurality;
     pub mod ranked_condorcet;
+    pub mod ranked_irv;
+    pub mod score;
 
     // Re-export entry points and errors (simple tabulators are fallible).
+    pub use crate::errors::TabError as PluralityError;
     pub use approval::{tabulate_approval, TabError as ApprovalError};
-    pub use plurality::{tabulate_plurality, TabError as PluralityError};
+    pub use plurality::tabulate_plurality;
     pub use score::{tabulate_score, TabError as ScoreError};
 
     // Ranked tabulators + their audit types are exposed from their modules.
-    pub use ranked_irv::{tabulate_ranked_irv, IrvLog, IrvRound};
-    pub use ranked_condorcet::{
-        tabulate_ranked_condorcet, CompletionRule, CondorcetLog, Pairwise,
-    };
+    pub use ranked_condorcet::{tabulate_ranked_condorcet, CondorcetResult, Pairwise};
+    pub use ranked_irv::{tabulate_ranked_irv, RankedBallot};
 }
 
-// Convenience re-exports (pipeline imports these from crate root)
-pub use tabulation::{IrvLog, IrvRound, Pairwise};
+pub use tabulation::{Pairwise, RankedBallot};
+
+/// Shared errors for plurality and instant-runoff tabulation.
+pub mod errors {
+    use vm_core::ids::{OptionId, UnitId};
+
+    #[derive(Debug)]
+    pub enum TabError {
+        UnknownOption {
+            unit_id: UnitId,
+            option_id: OptionId,
+        },
+        MissingOption {
+            unit_id: UnitId,
+            option_id: OptionId,
+        },
+        DuplicateOptionInRegistry {
+            unit_id: UnitId,
+            option_id: OptionId,
+        },
+        OptionVotesExceedValid {
+            unit_id: UnitId,
+            option_id: OptionId,
+            count: u64,
+            valid_ballots: u64,
+        },
+        TallyExceedsValid {
+            unit_id: UnitId,
+            sum_votes: u64,
+            valid_ballots: u64,
+        },
+        ArithmeticOverflow {
+            unit_id: UnitId,
+            context: &'static str,
+        },
+        NoOptions {
+            unit_id: UnitId,
+        },
+        NoEliminationCandidate {
+            unit_id: UnitId,
+        },
+    }
+}
 
 // ----------------------------- Allocation (public surface) ---------------------------
 
 pub mod allocation {
     // File modules (actual implementations)
     pub mod dhondt;
-    pub mod sainte_lague;
     pub mod largest_remainder;
+    pub mod sainte_lague;
     pub mod wta;
 
     // Name aliases to match caller expectations:
     //  - keep the module definitions (allocate_*) as-is,
     //  - export pipeline-friendly names (dhondt_allocate, …) as plain aliases.
     pub use dhondt::allocate_dhondt as dhondt_allocate;
-    pub use sainte_lague::allocate_sainte_lague as sainte_lague_allocate;
     pub use largest_remainder::allocate_largest_remainder as largest_remainder_allocate;
+    pub use sainte_lague::allocate_sainte_lague as sainte_lague_allocate;
     pub use wta::allocate_wta;
 
     // Error type aliases for ergonomic matching in callers.
@@ -89,22 +129,23 @@ pub mod allocation {
 
 /// Shims to keep external imports stable, e.g. `use vm_algo::enums::{LrQuotaKind, TiePolicy}`.
 pub mod enums {
-    pub use vm_core::variables::TiePolicy;
     pub use crate::allocation::QuotaKind as LrQuotaKind;
+    pub use vm_core::variables::TiePolicy;
 }
 
 // ----------------------------- MMP & Gates/Frontier ---------------------------------
 
 // File modules
-pub mod mmp;
 pub mod gates_frontier;
+pub mod mmp;
 
 // Tight, explicit re-exports (avoid wildcard export drift).
 pub use gates_frontier::{
-    apply_decision_gates, map_frontier, FrontierEdge, FrontierFlags, FrontierIn,
-    FrontierInputs, FrontierOut, FrontierSummary, FrontierUnit, GateInputs, GateOutcome,
-    GateResult,
+    apply_decision_gates, map_frontier, FrontierEdge, FrontierFlags, FrontierInputs, FrontierOut,
+    FrontierSummary, FrontierUnit, GateInputs, GateResult, GatesFrontierParamView,
 };
 
 // Re-export MMP outcome type and helpers
-pub use mmp::{compute_topups_and_apply_overhang, compute_total_from_share, apportion_targets, MmpOutcome};
+pub use mmp::{
+    apportion_targets, compute_topups_and_apply_overhang, compute_total_from_share, MmpOutcome,
+};

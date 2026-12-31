@@ -17,6 +17,8 @@
 // • Required inputs must exist and be files (not dirs).
 
 use std::fs;
+#[cfg(feature = "serde")]
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 #[cfg(feature = "serde")]
@@ -133,12 +135,18 @@ impl std::error::Error for ManifestError {}
 #[inline]
 fn has_any_scheme(s: &str) -> bool {
     // Generic scheme detection plus explicit http(s).
-    s.contains("://") || s.starts_with("http:") || s.starts_with("https:")
+    let path = s.trim().to_ascii_lowercase();
+    path.contains("://")
+        || ["http:", "https:", "file:", "data:"]
+            .iter()
+            .any(|prefix| path.starts_with(prefix))
 }
 
 #[inline]
 fn is_lower_hex_64(s: &str) -> bool {
-    s.len() == 64 && s.bytes().all(|b| (b'0'..=b'9').contains(&b) || (b'a'..=b'f').contains(&b))
+    s.len() == 64
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 #[inline]
@@ -234,6 +242,9 @@ pub fn validate_manifest(man: &Manifest) -> Result<(), ManifestError> {
 }
 
 fn offline_check(label: &'static str, path: &str) -> Result<(), ManifestError> {
+    if path.trim().is_empty() {
+        return Err(ManifestError::Empty(label));
+    }
     if has_any_scheme(path) {
         return Err(ManifestError::UrlPath(label, path.to_string()));
     }
@@ -247,6 +258,7 @@ fn offline_check(label: &'static str, path: &str) -> Result<(), ManifestError> {
 ///
 /// This performs *no* hashing or schema validation; Part 2 handles those steps.
 pub fn resolve_paths(base_dir: &Path, man: &Manifest) -> Result<ResolvedManifest, ManifestError> {
+    validate_manifest(man)?;
     let reg = join_under(base_dir, &man.reg_path);
     let params = join_under(base_dir, &man.params_path);
     let tally = join_under(base_dir, &man.ballot_tally_path);
@@ -278,104 +290,49 @@ pub fn resolve_paths(base_dir: &Path, man: &Manifest) -> Result<ResolvedManifest
 }
 
 fn must_exist_file(label: &'static str, p: &Path) -> Result<(), ManifestError> {
-    let md = fs::metadata(p).map_err(|e| ManifestError::Io(label, format!("{} ({e})", p.display())))?;
+    let md =
+        fs::metadata(p).map_err(|e| ManifestError::Io(label, format!("{} ({e})", p.display())))?;
     if !md.is_file() {
         return Err(ManifestError::NotAFile(label, p.display().to_string()));
     }
     Ok(())
 }
 
-// crates/vm_io/src/manifest.rs — Part 2/2 (final patched)
-//
-// Scope of this half:
-// - Canonical-JSON hashing (feature-gated: `hash`)
-// - Digest verification over *canonical* bytes
-// - Expectations enforcement (engine/formula)
-// - Public entrypoints to load → validate → resolve → verify
-//
-// Notes:
-// • Hashes are computed over canonical JSON (sorted keys, UTF-8) per Docs 1/Annex B.
-// • If `hash` feature is disabled, digest verification returns an error.
-// • Expectation mismatches return `ExpectationMismatch`.
-
-#[cfg(feature = "serde")]
-use serde_json::{self as json, Value as Json};
-
-use std::fs;
-use std::io::Read;
-use std::path::{Path, PathBuf};
-
-// ---------------------------- canonical JSON ----------------------------
-
-#[cfg(feature = "serde")]
-fn canonicalize_json(v: &Json) -> Json {
-    use json::map::Map;
-    match v {
-        Json::Null | Json::Bool(_) | Json::Number(_) | Json::String(_) => v.clone(),
-        Json::Array(a) => Json::Array(a.iter().map(canonicalize_json).collect()),
-        Json::Object(m) => {
-            let mut keys: Vec<&String> = m.keys().collect();
-            keys.sort();
-            let mut out = Map::new();
-            for k in keys {
-                out.insert(k.clone(), canonicalize_json(&m[k]));
-            }
-            Json::Object(out)
-        }
-    }
-}
-
-#[cfg(feature = "serde")]
-fn canonical_json_bytes_from_file(p: &Path) -> Result<Vec<u8>, super::ManifestError> {
-    let mut buf = Vec::new();
-    let mut f = fs::File::open(p)
-        .map_err(|e| super::ManifestError::Io("read", format!("{} ({e})", p.display())))?;
-    f.read_to_end(&mut buf)
-        .map_err(|e| super::ManifestError::Io("read", format!("{} ({e})", p.display())))?;
-    let v: Json = json::from_slice(&buf)
-        .map_err(|e| super::ManifestError::Io("parse", format!("{} ({e})", p.display())))?;
-    let canon = canonicalize_json(&v);
-    let s =
-        json::to_string(&canon).map_err(|e| super::ManifestError::Io("canonicalize", format!("{e}")))?;
-    Ok(s.into_bytes())
-}
-
-#[cfg(feature = "hash")]
-fn sha256_hex(bytes: &[u8]) -> Result<String, super::ManifestError> {
-    use sha2::{Digest, Sha256};
-    let mut h = Sha256::new();
-    h.update(bytes);
-    let d = h.finalize();
-    let mut out = String::with_capacity(64);
-    for b in d {
-        out.push("0123456789abcdef".as_bytes()[(b >> 4) as usize] as char);
-        out.push("0123456789abcdef".as_bytes()[(b & 0x0F) as usize] as char);
-    }
-    Ok(out)
-}
-
-#[cfg(not(feature = "hash"))]
-fn sha256_hex(_bytes: &[u8]) -> Result<String, super::ManifestError> {
-    Err(super::ManifestError::Io(
-        "hash",
-        "sha256 requested but `hash` feature is disabled".to_string(),
-    ))
-}
-
 // ---------------------------- digests & expectations ----------------------------
+
+#[cfg(feature = "serde")]
+fn read_bounded(p: &Path, limit: u64) -> Result<Vec<u8>, ManifestError> {
+    let mut bytes = Vec::new();
+    fs::File::open(p)
+        .and_then(|file| file.take(limit + 1).read_to_end(&mut bytes))
+        .map_err(|e| ManifestError::Io("read", format!("{} ({e})", p.display())))?;
+    if bytes.len() as u64 > limit {
+        return Err(ManifestError::Io(
+            "read",
+            format!("{} exceeds {limit} bytes", p.display()),
+        ));
+    }
+    Ok(bytes)
+}
 
 /// Verify provided digests over **canonical JSON** bytes.
 /// Only verifies keys that are present both in `digests` and as actual paths.
 /// Returns `Ok(())` when no digests were provided.
-pub fn verify_digests(resolved: &super::ResolvedManifest) -> Result<(), super::ManifestError> {
-    let Some(d) = &resolved.digests else { return Ok(()); };
+pub fn verify_digests(resolved: &ResolvedManifest) -> Result<(), ManifestError> {
+    let Some(d) = &resolved.digests else {
+        return Ok(());
+    };
 
     #[cfg(feature = "serde")]
-    fn check_one(path: &Path, expect_hex: &str, label: &'static str) -> Result<(), super::ManifestError> {
-        let canon = canonical_json_bytes_from_file(path)?;
-        let got = sha256_hex(&canon)?;
+    fn check_one(path: &Path, expect_hex: &str, label: &'static str) -> Result<(), ManifestError> {
+        let bytes = read_bounded(path, 8 * 1024 * 1024)?;
+        let value = serde_json::from_slice(&bytes)
+            .map_err(|e| ManifestError::Io("parse", format!("{} ({e})", path.display())))?;
+        let canon = crate::canonical_json::to_canonical_json_bytes(&value);
+        let got =
+            crate::try_sha256_hex(&canon).map_err(|e| ManifestError::Io("hash", e.to_string()))?;
         if got != expect_hex {
-            return Err(super::ManifestError::DigestMismatch(
+            return Err(ManifestError::DigestMismatch(
                 label,
                 format!("expected={} got={}", expect_hex, got),
             ));
@@ -384,8 +341,12 @@ pub fn verify_digests(resolved: &super::ResolvedManifest) -> Result<(), super::M
     }
 
     #[cfg(not(feature = "serde"))]
-    fn check_one(_path: &Path, _expect_hex: &str, _label: &'static str) -> Result<(), super::ManifestError> {
-        Err(super::ManifestError::Io(
+    fn check_one(
+        _path: &Path,
+        _expect_hex: &str,
+        _label: &'static str,
+    ) -> Result<(), ManifestError> {
+        Err(ManifestError::Io(
             "serde",
             "digest verification requires `serde` feature".to_string(),
         ))
@@ -403,12 +364,12 @@ pub fn verify_digests(resolved: &super::ResolvedManifest) -> Result<(), super::M
     if let (Some(ref p), Some(ref hex)) = (&resolved.adjacency_path, &d.adjacency_path) {
         check_one(p, hex, "adjacency_path")?;
     } else if d.adjacency_path.is_some() && resolved.adjacency_path.is_none() {
-        return Err(super::ManifestError::DigestForMissing("adjacency_path"));
+        return Err(ManifestError::DigestForMissing("adjacency_path"));
     }
     if let (Some(ref p), Some(ref hex)) = (&resolved.autonomy_path, &d.autonomy_path) {
         check_one(p, hex, "autonomy_path")?;
     } else if d.autonomy_path.is_some() && resolved.autonomy_path.is_none() {
-        return Err(super::ManifestError::DigestForMissing("autonomy_path"));
+        return Err(ManifestError::DigestForMissing("autonomy_path"));
     }
 
     Ok(())
@@ -416,15 +377,17 @@ pub fn verify_digests(resolved: &super::ResolvedManifest) -> Result<(), super::M
 
 /// Enforce expectations (engine version / formula id) if provided.
 pub fn enforce_expectations(
-    resolved: &super::ResolvedManifest,
+    resolved: &ResolvedManifest,
     actual_engine_version: &str,
     actual_formula_id_hex: &str,
-) -> Result<(), super::ManifestError> {
-    let Some(exp) = &resolved.expect else { return Ok(()); };
+) -> Result<(), ManifestError> {
+    let Some(exp) = &resolved.expect else {
+        return Ok(());
+    };
 
     if let Some(want) = &exp.engine_version {
         if want != actual_engine_version {
-            return Err(super::ManifestError::ExpectationMismatch(
+            return Err(ManifestError::ExpectationMismatch(
                 "engine_version",
                 format!("expected={} got={}", want, actual_engine_version),
             ));
@@ -433,7 +396,7 @@ pub fn enforce_expectations(
 
     if let Some(want_fid) = &exp.formula_id_hex {
         if want_fid != actual_formula_id_hex {
-            return Err(super::ManifestError::ExpectationMismatch(
+            return Err(ManifestError::ExpectationMismatch(
                 "formula_id_hex",
                 format!("expected={} got={}", want_fid, actual_formula_id_hex),
             ));
@@ -445,31 +408,24 @@ pub fn enforce_expectations(
 
 // ---------------------------- top-level load/verify ----------------------------
 
-const MAX_MANIFEST_BYTES: usize = 4 * 1024 * 1024; // align with CLI quick-check (4 MiB)
+#[cfg(feature = "serde")]
+const MAX_MANIFEST_BYTES: u64 = 4 * 1024 * 1024; // align with CLI quick-check (4 MiB)
 
 /// Load a manifest JSON from `manifest_path`, validate, resolve under its directory,
 /// and return a `ResolvedManifest`. This does **not** verify digests or expectations.
 #[cfg(feature = "serde")]
-pub fn load_and_resolve_manifest(manifest_path: &Path) -> Result<super::ResolvedManifest, super::ManifestError> {
-    let mut f = fs::File::open(manifest_path)
-        .map_err(|e| super::ManifestError::Io("read", format!("{} ({e})", manifest_path.display())))?;
-    let mut buf = Vec::new();
-    f.by_ref()
-        .take(MAX_MANIFEST_BYTES as u64)
-        .read_to_end(&mut buf)
-        .map_err(|e| super::ManifestError::Io("read", format!("{} ({e})", manifest_path.display())))?;
-
-    let man: super::Manifest = serde_json::from_slice(&buf)
-        .map_err(|e| super::ManifestError::Io("parse", format!("{} ({e})", manifest_path.display())))?;
-
-    super::validate_manifest(&man)?;
+pub fn load_and_resolve_manifest(manifest_path: &Path) -> Result<ResolvedManifest, ManifestError> {
+    offline_check("manifest", &manifest_path.to_string_lossy())?;
+    let buf = read_bounded(manifest_path, MAX_MANIFEST_BYTES)?;
+    let man: Manifest = serde_json::from_slice(&buf)
+        .map_err(|e| ManifestError::Io("parse", format!("{} ({e})", manifest_path.display())))?;
 
     let base = manifest_path
         .parent()
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));
 
-    super::resolve_paths(&base, &man)
+    resolve_paths(&base, &man)
 }
 
 /// Convenience: full load+verify pipeline.
@@ -481,16 +437,79 @@ pub fn load_verify_manifest(
     manifest_path: &Path,
     actual_engine_version: &str,
     actual_formula_id_hex: &str,
-) -> Result<super::ResolvedManifest, super::ManifestError> {
+) -> Result<ResolvedManifest, ManifestError> {
     let resolved = load_and_resolve_manifest(manifest_path)?;
     verify_digests(&resolved)?;
     enforce_expectations(&resolved, actual_engine_version, actual_formula_id_hex)?;
     Ok(resolved)
 }
 
+#[cfg(all(test, feature = "serde", feature = "hash"))]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn verified_manifest_checks_relative_paths_digests_and_expectations() {
+        let directory = std::env::temp_dir().join(format!("vm-io-test-{}", std::process::id()));
+        fs::create_dir(&directory).unwrap();
+        let path = directory.join("manifest.json");
+        let registry = directory.join("registry.json");
+        let params = directory.join("params.json");
+        let tally = directory.join("tally.json");
+        fs::write(&registry, r#"{ "b": 2, "a": 1 }"#).unwrap();
+        fs::write(&params, "{}").unwrap();
+        fs::write(&tally, "{}").unwrap();
+        let manifest = json!({
+            "reg_path": "registry.json",
+            "params_path": "params.json",
+            "ballot_tally_path": "tally.json",
+            "inputs_sha256": { "reg_path": crate::hasher::sha256_hex(br#"{"a":1,"b":2}"#) },
+            "expect": { "engine_version": "test-engine" }
+        });
+        fs::write(&path, manifest.to_string()).unwrap();
+
+        let resolved = load_verify_manifest(&path, "test-engine", "").unwrap();
+        assert_eq!(resolved.reg_path, registry);
+        assert!(matches!(
+            load_verify_manifest(&path, "another-engine", ""),
+            Err(ManifestError::ExpectationMismatch("engine_version", _))
+        ));
+        fs::write(&registry, "{}").unwrap();
+        assert!(matches!(
+            load_verify_manifest(&path, "test-engine", ""),
+            Err(ManifestError::DigestMismatch("reg_path", _))
+        ));
+        for file in [registry, params, tally, path] {
+            fs::remove_file(file).unwrap();
+        }
+        fs::remove_dir(directory).unwrap();
+    }
+
+    #[test]
+    fn rejects_remote_paths_and_digests_without_an_input() {
+        let mut manifest: Manifest = serde_json::from_value(json!({
+            "reg_path": "HTTPS://example.invalid/registry.json",
+            "params_path": "params.json",
+            "ballot_tally_path": "tally.json",
+            "inputs_sha256": { "adjacency_path": "0".repeat(64) }
+        }))
+        .unwrap();
+        assert!(matches!(
+            validate_manifest(&manifest),
+            Err(ManifestError::UrlPath("reg_path", _))
+        ));
+        manifest.reg_path = "registry.json".into();
+        assert!(matches!(
+            validate_manifest(&manifest),
+            Err(ManifestError::DigestForMissing("adjacency_path"))
+        ));
+    }
+}
+
 #[cfg(not(feature = "serde"))]
-pub fn load_and_resolve_manifest(_manifest_path: &Path) -> Result<super::ResolvedManifest, super::ManifestError> {
-    Err(super::ManifestError::Io(
+pub fn load_and_resolve_manifest(_manifest_path: &Path) -> Result<ResolvedManifest, ManifestError> {
+    Err(ManifestError::Io(
         "serde",
         "manifest loading requires `serde` feature".to_string(),
     ))
@@ -501,8 +520,8 @@ pub fn load_verify_manifest(
     _manifest_path: &Path,
     _actual_engine_version: &str,
     _actual_formula_id_hex: &str,
-) -> Result<super::ResolvedManifest, super::ManifestError> {
-    Err(super::ManifestError::Io(
+) -> Result<ResolvedManifest, ManifestError> {
+    Err(ManifestError::Io(
         "serde",
         "manifest loading requires `serde` feature".to_string(),
     ))

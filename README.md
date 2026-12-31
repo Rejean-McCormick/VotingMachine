@@ -10,23 +10,20 @@ The Rust toolchain is pinned in `rust-toolchain.toml`. Use locked dependencies, 
 
 ```bash
 rustup show
-cargo build --locked -p vm_cli
-cargo test --locked --workspace
+CARGO_NET_OFFLINE=false cargo fetch --locked
+cargo build --locked --offline --workspace
+cargo test --locked --offline --workspace
 ```
 
-## Run an Annex B fixture
+## Manifest preflight
+
+The current `vm` executable checks a local manifest, its referenced files and any supplied canonical input digests. The manifest reader expects `reg_path`, `params_path` and `ballot_tally_path`.
 
 ```bash
-./target/debug/vm_cli run --manifest fixtures/annex_b/part_0/manifest.json --output artifacts/run
+cargo run --locked --offline -p vm_cli -- --check-manifest --manifest path/to/manifest.json
 ```
 
-PowerShell equivalent:
-
-```powershell
-.\target\debug\vm_cli run --manifest fixtures\annex_b\part_0\manifest.json --output artifacts\run
-```
-
-The tool is expected to produce canonical `result.json`, provenance `run_record.json` and an optional `frontier_map.json` according to the manifest and policy. Confirm the fixture path and the compiled CLI target before running.
+Full input validation and tabulation require the remaining schema and pipeline integration. The CLI returns exit code 5 for those requests. The Annex B candidate uses `ballots_path` and still requires reconciliation with the manifest reader. The desktop backend has a separate build.
 
 ## Determinism and data integrity
 
@@ -35,15 +32,13 @@ The tool is expected to produce canonical `result.json`, provenance `run_record.
 - Artifact identifiers include `RES:<hash>` and `RUN:<ts>-<hash>`; frontier output may use `FR:<hash>`.
 - The report renderer must not recompute canonical decisions. Displayed percentages follow Doc 7, including one-decimal formatting.
 
-## Compare two runs
+## Check artifact reproducibility
 
 ```bash
-./target/debug/vm_cli run --manifest fixtures/annex_b/part_0/manifest.json --rng-seed 1 --output artifacts/run1
-./target/debug/vm_cli run --manifest fixtures/annex_b/part_0/manifest.json --rng-seed 1 --output artifacts/run2
-cmp artifacts/run1/result.json artifacts/run2/result.json
+cargo test --locked --offline -p vm_pipeline --test artifact_determinism
 ```
 
-For JSON-based comparison, an independent Python or `jq` comparison can be used, but **byte identity** is the stronger canonical-output check.
+This test supplies already-tabulated results, a fixed timestamp and a seed. It compares the bytes of both artifacts and checks the seed rules.
 
 ## Repository overview
 
@@ -61,6 +56,6 @@ For JSON-based comparison, an independent Python or `jq` comparison can be used,
 
 ## Verification and authority
 
-Run the repository's actual documented Make targets if present (for example `make ci`, `make fixtures` or `make verify`), but consult Makefile configuration before assuming those commands work on the current checkout. Specs 1–7 and Annexes A–C define canonical decisions; the implementation and GUI must conform to them.
+The [CI workflow](.github/workflows/ci.yml) checks formatting, Clippy, offline builds and tests for the six Rust packages on Linux and Windows. The root `tests/` directory contains 17 ignored skeleton tests outside the Cargo packages. Specs 1–7 and Annexes A–C define canonical decisions.
 
 No production security guarantee or end-to-end election certification is implied by a successful local smoke test.

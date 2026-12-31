@@ -12,9 +12,8 @@ members = [
   "crates/vm_pipeline",
   "crates/vm_report",
   "crates/vm_cli",
-  # Tauri Rust crate (kept out of default-members by default)
-  "crates/vm_app/src-tauri",
 ]
+exclude = ["crates/vm_app/src-tauri"]
 
 # Build by default without the Tauri app; include it explicitly when needed.
 default-members = [
@@ -62,7 +61,6 @@ debug-assertions = true
 overflow-checks = true
 incremental = false
 lto = "off"
-panic = "unwind"
 codegen-units = 256
 
 # Optional: bench profile mirrors release for determinism

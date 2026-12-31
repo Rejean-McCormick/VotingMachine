@@ -19,10 +19,7 @@
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
-use vm_core::{
-    entities::OptionItem,
-    ids::OptionId,
-};
+use vm_core::{entities::OptionItem, ids::OptionId};
 
 /// Errors specific to Condorcet/Schulze handling.
 #[derive(Debug)]
@@ -50,18 +47,21 @@ impl Pairwise {
         let mut wins = BTreeMap::new();
         // Canonical order comes from `options`; we materialize owned ids.
         let seq: Vec<OptionId> = seq_ids(options);
-        for i in 0..seq.len() {
-            for j in 0..seq.len() {
-                let a = seq[i].clone();
-                let b = seq[j].clone();
-                wins.insert((a, b), if i == j { 0 } else { 0 });
+        for a in &seq {
+            for b in &seq {
+                wins.insert((a.clone(), b.clone()), 0);
             }
         }
         Self { wins }
     }
 
     /// Increment wins for A over B by `delta` (A != B).
-    pub fn increment(&mut self, a: &OptionId, b: &OptionId, delta: u64) -> Result<(), CondorcetError> {
+    pub fn increment(
+        &mut self,
+        a: &OptionId,
+        b: &OptionId,
+        delta: u64,
+    ) -> Result<(), CondorcetError> {
         if a == b {
             return Err(CondorcetError::Invariant("increment on (A,A) is forbidden"));
         }
@@ -131,7 +131,11 @@ pub fn schulze_strongest_paths(
             } else {
                 let dab = d(a, b);
                 let dba = d(b, a);
-                if dab > dba { dab } else { 0 }
+                if dab > dba {
+                    dab
+                } else {
+                    0
+                }
             };
             p.insert((a.clone(), b.clone()), val);
         }
@@ -140,9 +144,13 @@ pub fn schulze_strongest_paths(
     // Floyd–Warshall style update: k → i → j
     for k in 0..n {
         for i in 0..n {
-            if i == k { continue; }
+            if i == k {
+                continue;
+            }
             for j in 0..n {
-                if j == i || j == k { continue; }
+                if j == i || j == k {
+                    continue;
+                }
 
                 let a = &seq[i];
                 let b = &seq[j];
@@ -193,12 +201,8 @@ pub fn schulze_order(
     out.sort_by(|a, b| {
         use core::cmp::Ordering;
 
-        let ab = *strongest_paths
-            .get(&(a.clone(), b.clone()))
-            .unwrap_or(&0);
-        let ba = *strongest_paths
-            .get(&(b.clone(), a.clone()))
-            .unwrap_or(&0);
+        let ab = *strongest_paths.get(&(a.clone(), b.clone())).unwrap_or(&0);
+        let ba = *strongest_paths.get(&(b.clone(), a.clone())).unwrap_or(&0);
 
         match ab.cmp(&ba).reverse() {
             // Reverse so that larger ab ranks "earlier" (descending).
@@ -222,22 +226,15 @@ pub fn condorcet_winners(
     strongest_paths: &BTreeMap<(OptionId, OptionId), u64>,
 ) -> Vec<OptionId> {
     let seq = seq_ids(options);
-    let n = seq.len();
     let mut winners = alloc::vec::Vec::new();
 
-    'outer: for i in 0..n {
-        let a = &seq[i];
-        for j in 0..n {
+    'outer: for (i, a) in seq.iter().enumerate() {
+        for (j, b) in seq.iter().enumerate() {
             if i == j {
                 continue;
             }
-            let b = &seq[j];
-            let pab = *strongest_paths
-                .get(&(a.clone(), b.clone()))
-                .unwrap_or(&0);
-            let pba = *strongest_paths
-                .get(&(b.clone(), a.clone()))
-                .unwrap_or(&0);
+            let pab = *strongest_paths.get(&(a.clone(), b.clone())).unwrap_or(&0);
+            let pba = *strongest_paths.get(&(b.clone(), a.clone())).unwrap_or(&0);
             if pab < pba {
                 // A does not beat/tie B.
                 continue 'outer;
@@ -254,10 +251,7 @@ pub fn condorcet_winners(
 ///
 /// Callers are responsible for constructing `pairwise` from ballots in a way
 /// that respects canonical option order and validation rules upstream.
-pub fn tabulate_ranked_condorcet(
-    options: &[OptionItem],
-    pairwise: &Pairwise,
-) -> CondorcetResult {
+pub fn tabulate_ranked_condorcet(options: &[OptionItem], pairwise: &Pairwise) -> CondorcetResult {
     let p = schulze_strongest_paths(options, pairwise.as_map());
     let order = schulze_order(options, &p);
     let winners = condorcet_winners(options, &p);
@@ -275,12 +269,7 @@ mod tests_schulze {
     use alloc::vec;
 
     fn opt(id: &str, idx: u16) -> OptionItem {
-        OptionItem::new(
-            id.parse().expect("opt id"),
-            "name".to_string(),
-            idx,
-        )
-        .expect("option")
+        OptionItem::new(id.parse().expect("opt id"), "name".to_string(), idx).expect("option")
     }
 
     #[test]
@@ -324,14 +313,20 @@ mod tests_schulze {
         let options = vec![opt("O-A", 0), opt("O-B", 1), opt("O-C", 2)];
         let mut pw = Pairwise::new(&options);
         // Simple majority cycle A>B, B>C, C>A (classic rock-paper-scissors).
-        pw.increment(&"O-A".parse().unwrap(), &"O-B".parse().unwrap(), 6).unwrap();
-        pw.increment(&"O-B".parse().unwrap(), &"O-A".parse().unwrap(), 4).unwrap();
+        pw.increment(&"O-A".parse().unwrap(), &"O-B".parse().unwrap(), 6)
+            .unwrap();
+        pw.increment(&"O-B".parse().unwrap(), &"O-A".parse().unwrap(), 4)
+            .unwrap();
 
-        pw.increment(&"O-B".parse().unwrap(), &"O-C".parse().unwrap(), 6).unwrap();
-        pw.increment(&"O-C".parse().unwrap(), &"O-B".parse().unwrap(), 4).unwrap();
+        pw.increment(&"O-B".parse().unwrap(), &"O-C".parse().unwrap(), 6)
+            .unwrap();
+        pw.increment(&"O-C".parse().unwrap(), &"O-B".parse().unwrap(), 4)
+            .unwrap();
 
-        pw.increment(&"O-C".parse().unwrap(), &"O-A".parse().unwrap(), 6).unwrap();
-        pw.increment(&"O-A".parse().unwrap(), &"O-C".parse().unwrap(), 4).unwrap();
+        pw.increment(&"O-C".parse().unwrap(), &"O-A".parse().unwrap(), 6)
+            .unwrap();
+        pw.increment(&"O-A".parse().unwrap(), &"O-C".parse().unwrap(), 4)
+            .unwrap();
 
         let result = tabulate_ranked_condorcet(&options, &pw);
 
@@ -339,7 +334,11 @@ mod tests_schulze {
         assert_eq!(result.winners.len(), 3);
         // Order is deterministic by canonical order when pairwise strengths are symmetric.
         assert_eq!(
-            result.order.iter().map(ToString::to_string).collect::<Vec<_>>(),
+            result
+                .order
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>(),
             alloc::vec!["O-A".to_string(), "O-B".to_string(), "O-C".to_string()]
         );
 
@@ -377,9 +376,11 @@ pub fn validate_pairwise_complete(
     // Check there are no extraneous keys.
     for (k, _) in pairwise.as_map().iter() {
         if !set.contains(&k.0) || !set.contains(&k.1) {
-            return Err(CondorcetError::UnknownOption(
-                if !set.contains(&k.0) { k.0.clone() } else { k.1.clone() },
-            ));
+            return Err(CondorcetError::UnknownOption(if !set.contains(&k.0) {
+                k.0.clone()
+            } else {
+                k.1.clone()
+            }));
         }
     }
 
@@ -405,12 +406,7 @@ mod tests_pairwise {
     use alloc::vec;
 
     fn opt(id: &str, idx: u16) -> OptionItem {
-        OptionItem::new(
-            id.parse().expect("opt id"),
-            "name".to_string(),
-            idx,
-        )
-        .expect("option")
+        OptionItem::new(id.parse().expect("opt id"), "name".to_string(), idx).expect("option")
     }
 
     #[test]
@@ -426,14 +422,18 @@ mod tests_pairwise {
         let mut pw = Pairwise::new(&options);
 
         // Diagonal increment forbidden.
-        let err = pw.increment(&"O-A".parse().unwrap(), &"O-A".parse().unwrap(), 1).unwrap_err();
+        let err = pw
+            .increment(&"O-A".parse().unwrap(), &"O-A".parse().unwrap(), 1)
+            .unwrap_err();
         match err {
             CondorcetError::Invariant(msg) => assert!(msg.contains("forbidden")),
             _ => panic!("expected Invariant error"),
         }
 
         // Unknown option rejected.
-        let err = pw.increment(&"O-X".parse().unwrap(), &"O-B".parse().unwrap(), 1).unwrap_err();
+        let err = pw
+            .increment(&"O-X".parse().unwrap(), &"O-B".parse().unwrap(), 1)
+            .unwrap_err();
         match err {
             CondorcetError::UnknownOption(id) => assert_eq!(id.to_string(), "O-X"),
             _ => panic!("expected UnknownOption"),
@@ -446,7 +446,7 @@ mod tests_pairwise {
         let pairs = canonical_pairs(&options);
         let as_strings: alloc::vec::Vec<(String, String)> = pairs
             .into_iter()
-            .map(|(a,b)| (a.to_string(), b.to_string()))
+            .map(|(a, b)| (a.to_string(), b.to_string()))
             .collect();
         assert_eq!(
             as_strings,
@@ -462,13 +462,15 @@ mod tests_pairwise {
     #[test]
     fn validate_detects_missing_and_extraneous_keys() {
         let options = vec![opt("O-A", 0), opt("O-B", 1)];
-        let mut pw = Pairwise::new(&options);
+        let pw = Pairwise::new(&options);
 
         // Corrupt: remove one key.
         let key = ("O-A".parse().unwrap(), "O-B".parse().unwrap());
         assert!(pw.as_map().contains_key(&key));
         // Unsafe: we need a mutable access; reconstruct a broken map for the test.
-        let mut broken = Pairwise { wins: pw.as_map().clone() };
+        let mut broken = Pairwise {
+            wins: pw.as_map().clone(),
+        };
         broken.wins.remove(&key);
 
         let err = validate_pairwise_complete(&options, &broken).unwrap_err();
@@ -479,10 +481,9 @@ mod tests_pairwise {
 
         // Corrupt: introduce extraneous key.
         let mut broken2 = Pairwise::new(&options);
-        broken2.wins.insert(
-            ("O-X".parse().unwrap(), "O-A".parse().unwrap()),
-            1,
-        );
+        broken2
+            .wins
+            .insert(("O-X".parse().unwrap(), "O-A".parse().unwrap()), 1);
         let err = validate_pairwise_complete(&options, &broken2).unwrap_err();
         match err {
             CondorcetError::UnknownOption(id) => assert_eq!(id.to_string(), "O-X"),

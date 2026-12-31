@@ -51,6 +51,16 @@ pub struct TieRng {
     words_consumed: u128,
 }
 
+pub fn tie_rng_from_seed(seed: u64) -> TieRng {
+    TieRng::from_seed_u64(seed)
+}
+
+impl Default for TieRng {
+    fn default() -> Self {
+        Self::from_seed_u64(0)
+    }
+}
+
 impl TieRng {
     /// Construct from a 64-bit VM-VAR-052 seed. The mapping from `u64` to the
     /// ChaCha20 32-byte seed is explicit: `seed.to_le_bytes()` into the first
@@ -101,7 +111,7 @@ impl TieRng {
         }
         let threshold = n.wrapping_neg() % n; // == (2^64 % n)
         loop {
-            let x = self.next_u64();          // increments words_consumed
+            let x = self.next_u64(); // increments words_consumed
             if x >= threshold {
                 // words_consumed now points at the accepted word → 1-based
                 return Some((x % n, self.words_consumed));
@@ -115,7 +125,7 @@ impl TieRng {
     #[inline]
     pub fn pick_index_with_crumb(&mut self, ctx: &str, n: u64) -> Option<(usize, TieCrumb)> {
         let (v, word_index) = self.gen_range_with_index(n)?;
-        let idx = v as usize;
+        let idx = usize::try_from(v).ok()?;
         let crumb = TieCrumb {
             ctx: SmolStr::new(ctx),
             pick: idx,
@@ -203,6 +213,7 @@ impl TieRng {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::vec::Vec;
 
     #[test]
     fn gen_range_zero_none() {

@@ -112,12 +112,7 @@ mod tests {
     use vm_core::entities::OptionItem;
 
     fn opt(id: &str, idx: u16) -> OptionItem {
-        OptionItem::new(
-            id.parse().expect("opt id"),
-            "name".to_string(),
-            idx,
-        )
-        .expect("option")
+        OptionItem::new(id.parse().expect("opt id"), "name".to_string(), idx).expect("option")
     }
 
     #[test]
@@ -162,7 +157,11 @@ mod tests {
         let err = check_per_option_caps(&scores, &turnout).unwrap_err();
 
         match err {
-            TabError::OptionExceedsValid { option, approvals, valid_ballots } => {
+            TabError::OptionExceedsValid {
+                option,
+                approvals,
+                valid_ballots,
+            } => {
                 assert_eq!(option.to_string(), "O-A");
                 assert_eq!(approvals, 1);
                 assert_eq!(valid_ballots, 0);

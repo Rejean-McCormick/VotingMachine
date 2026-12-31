@@ -11,19 +11,10 @@
 //! - Iteration/scans run in canonical option order (the `options` slice).
 //! - Random ties depend *only* on the provided `TieRng` stream.
 
-#![cfg_attr(not(feature = "std"), no_std)]
-
-extern crate alloc;
-
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
-use vm_core::{
-    entities::OptionItem,
-    ids::OptionId,
-    rng::TieRng,
-    variables::TiePolicy,
-};
+use vm_core::{entities::OptionItem, ids::OptionId, rng::TieRng, variables::TiePolicy};
 
 #[derive(Debug)]
 pub enum AllocError {
@@ -76,8 +67,13 @@ pub fn allocate_dhondt(
 
     // 4) Sequentially award seats using D’Hondt quotients.
     for _round in 0..seats {
-        let winner =
-            next_award(&alloc, &eligible_scores, &eligible_order, tie_policy, rng.as_deref_mut());
+        let winner = next_award(
+            &alloc,
+            &eligible_scores,
+            &eligible_order,
+            tie_policy,
+            rng.as_deref_mut(),
+        );
         *alloc.get_mut(&winner).expect("winner must be in alloc") += 1;
     }
 
@@ -174,7 +170,8 @@ fn next_award(
             let n = best_ids.len() as u64; // n >= 2 here
             let idx = rng
                 .expect("rng must be provided for Random policy")
-                .gen_range(n) as usize; // uniform in [0, n)
+                .gen_range(n)
+                .expect("at least two tied candidates") as usize;
             best_ids[idx].clone()
         }
     }

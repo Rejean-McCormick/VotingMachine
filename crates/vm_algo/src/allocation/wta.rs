@@ -20,12 +20,7 @@ extern crate alloc;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
-use vm_core::{
-    entities::OptionItem,
-    ids::OptionId,
-    rng::TieRng,
-    variables::TiePolicy,
-};
+use vm_core::{entities::OptionItem, ids::OptionId, rng::TieRng, variables::TiePolicy};
 
 use crate::{Allocation, UnitScores};
 
@@ -47,7 +42,7 @@ pub fn allocate_wta(
     magnitude: u32,
     options: &[OptionItem],
     tie_policy: TiePolicy,
-    mut rng: Option<&mut TieRng>,
+    rng: Option<&mut TieRng>,
 ) -> Result<Allocation, AllocError> {
     if magnitude != 1 {
         return Err(AllocError::InvalidMagnitude { got: magnitude });
@@ -63,22 +58,17 @@ pub fn allocate_wta(
     }
 
     // Find max score and collect all tied-at-max, using canonical option order.
-    let (max_score, tied) = top_by_score(scores, options);
+    let tied = top_by_score(scores, options);
 
     // Select winner (resolve ties per policy).
     let winner = if tied.len() == 1 {
         tied[0].clone()
     } else {
-        break_tie_wta(&tied, options, tie_policy, rng.as_deref_mut())
+        break_tie_wta(&tied, options, tie_policy, rng)
     };
 
     // Encode WTA: winner gets 100 "power" (always pick a winner, even if all scores are zero).
-    let mut seats_or_power: BTreeMap<OptionId, u32> = BTreeMap::new();
-    if !tied.is_empty() || max_score == 0 {
-        seats_or_power.insert(winner.clone(), 100);
-    } else {
-        seats_or_power.insert(winner.clone(), 100);
-    }
+    let seats_or_power = BTreeMap::from([(winner, 100)]);
 
     Ok(Allocation {
         unit_id: scores.unit_id.clone(),
@@ -87,22 +77,24 @@ pub fn allocate_wta(
     })
 }
 
-/// Scan scores in canonical option order and return (max_score, tied_ids_at_max).
-fn top_by_score(scores: &UnitScores, options: &[OptionItem]) -> (u64, Vec<OptionId>) {
+/// Scan scores in canonical option order and return the options tied at the maximum.
+fn top_by_score(scores: &UnitScores, options: &[OptionItem]) -> Vec<OptionId> {
     let mut max_val: u64 = 0;
     let mut tied: Vec<OptionId> = Vec::new();
 
     for opt in options {
         let v = *scores.scores.get(&opt.option_id).unwrap_or(&0);
-        if v > max_val {
-            max_val = v;
-            tied.clear();
-            tied.push(opt.option_id.clone());
-        } else if v == max_val {
-            tied.push(opt.option_id.clone());
+        match v.cmp(&max_val) {
+            core::cmp::Ordering::Greater => {
+                max_val = v;
+                tied.clear();
+                tied.push(opt.option_id.clone());
+            }
+            core::cmp::Ordering::Equal => tied.push(opt.option_id.clone()),
+            core::cmp::Ordering::Less => {}
         }
     }
-    (max_val, tied)
+    tied
 }
 
 /// Resolve a tie among `tied` option IDs per policy.
@@ -127,7 +119,7 @@ fn break_tie_wta(
                 let mut best: Option<(u64, &OptionId)> = None;
                 for oid in tied {
                     // Draw from a wide range to minimize equal-ticket collisions.
-                    let ticket = rng.gen_range(u64::MAX);
+                    let ticket = rng.gen_range(u64::MAX).expect("nonzero range");
                     match best {
                         None => best = Some((ticket, oid)),
                         Some((b_ticket, b_oid)) => {
@@ -137,7 +129,8 @@ fn break_tie_wta(
                         }
                     }
                 }
-                best.map(|(_, oid)| oid.clone()).unwrap_or_else(|| pick_deterministic(tied, options))
+                best.map(|(_, oid)| oid.clone())
+                    .unwrap_or_else(|| pick_deterministic(tied, options))
             } else {
                 // No RNG supplied → deterministic fallback.
                 pick_deterministic(tied, options)
@@ -159,5 +152,5 @@ fn pick_deterministic(tied: &[OptionId], options: &[OptionItem]) -> OptionId {
     tied.iter()
         .min()
         .cloned()
-        .unwrap_or_else(|| OptionId::from("UNKNOWN"))
+        .unwrap_or_else(|| "UNKNOWN".parse().expect("valid fallback token"))
 }

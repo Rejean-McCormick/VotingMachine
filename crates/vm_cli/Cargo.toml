@@ -2,6 +2,8 @@
 name = "vm_cli"
 version = "0.1.0"
 edition = "2021"
+rust-version = "1.80"
+autobins = false
 license = "Apache-2.0 OR MIT"
 resolver = "2"
 description = "Offline, deterministic CLI for the VM engine (Docs 4–5 pipeline)"
@@ -9,17 +11,17 @@ description = "Offline, deterministic CLI for the VM engine (Docs 4–5 pipeline
 
 [[bin]]
 name = "vm"
-path = "src/main.rs"
+path = "src/preflight.rs"
 
 [features]
-# Defaults: keep things deterministic and offline; JSON reporting available by default.
+# Feature forwarding for the workspace libraries.
 default = ["std", "report-json"]
 
 # Minimal std passthrough (propagate to vm_report so it can enable std when linked from the CLI)
 std = ["vm_report/std"]
 
 # Reporting frontends (map 1:1 to vm_report features; pull serde only for JSON path)
-report-json = ["vm_report/render_json", "dep:serde", "dep:serde_json"]
+report-json = ["vm_report/render_json", "dep:serde"]
 report-html = ["vm_report/render_html"]
 
 # Frontier support toggles (vm_pipeline controls the step; vm_report has no extra frontier feature)
@@ -30,21 +32,8 @@ vm_pipeline = { path = "../vm_pipeline" }
 vm_io       = { path = "../vm_io" }
 vm_report   = { path = "../vm_report", default-features = false }
 
-clap = { version = "4", features = ["derive"], default-features = false }
+clap = { version = "=4.5.20", features = ["derive"] }
 
 # Optional pretty/JSON printing for CLI flags
 serde      = { version = "1", features = ["derive"], optional = true, default-features = false }
-serde_json = { version = "1", optional = true }
-
-# Optional progress UI; keep off by default to avoid nondeterministic terminal probing
-indicatif  = { version = "0.17", optional = true, default-features = false }
-
-[dev-dependencies]
-assert_cmd = "2"
-predicates = "3"
-
-[profile.release]
-lto = true
-codegen-units = 1
-panic = "abort"
-strip = "symbols"
+serde_json = "1"

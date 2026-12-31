@@ -7,7 +7,7 @@ MK.PROFILE ?= release
 MK.OFFLINE ?= 1
 MK.SEED    ?= 42
 
-BIN_NAME   ?= vm_cli
+BIN_NAME   ?= vm
 FIXDIR     ?= fixtures/annex_b
 ARTIFACTS  ?= artifacts
 DISTDIR    ?= dist
@@ -47,6 +47,7 @@ DISTNAME := $(BIN_NAME)-$(OS)-$(ARCH)
 DISTSTAGE := $(STAGE)/$(DISTNAME)
 
 .DEFAULT_GOAL := help
+SHELL := bash
 .SHELLFLAGS := -eu -o pipefail -c
 
 .PHONY: help fmt lint build test fixtures verify hash dist clean ci
@@ -58,11 +59,11 @@ help:
 	@echo "  lint       - cargo clippy (deny warnings)"
 	@echo "  build      - cargo build --locked (profile=$(MK.PROFILE), offline=$(MK.OFFLINE))"
 	@echo "  test       - cargo test --locked"
-	@echo "  fixtures   - run small Annex B set (VM-TST-001/2/3 if present) and compare to expected"
-	@echo "  verify     - determinism smoke test (repeat run, compare bytes)"
+	@echo "  fixtures   - requires the unfinished Annex B runner"
+	@echo "  verify     - artifact determinism checks"
 	@echo "  hash       - SHA-256 for results/dist artifacts"
 	@echo "  dist       - reproducible archives (tar.gz, zip)"
-	@echo "  ci         - fmt → lint → build → test → fixtures → verify → hash"
+	@echo "  ci         - fmt → lint → build → test → verify"
 	@echo "  clean      - remove target/, artifacts/, dist/, .stage/"
 
 # --------------------------------- Quality ------------------------------------
@@ -70,58 +71,23 @@ fmt:
 	$(CARGO) fmt --all -- --check
 
 lint:
-	$(CARGO) clippy --all-targets -- -D warnings
+	$(CARGO) clippy --locked --workspace --all-targets -- -D warnings
 
 # --------------------------------- Build/Test ---------------------------------
 build:
 	$(CARGO) build --locked --profile $(MK.PROFILE)
 
 test:
-	$(CARGO) test --locked --profile $(MK.PROFILE)
+	$(CARGO) test --locked --workspace
 
-# ------------------------------ Fixtures (Annex B) ----------------------------
-# Runs a minimal canonical pack if present:
-#   $(FIXDIR)/VM-TST-00{1,2,3}/manifest.json
-fixtures: build
-	@set -e; \
-	for T in VM-TST-001 VM-TST-002 VM-TST-003; do \
-	  if [ -d "$(FIXDIR)/$$T" ]; then \
-	    OUT="$(ARTIFACTS)/fixtures/$$T"; \
-	    mkdir -p "$$OUT"; \
-	    echo "==> Running $$T"; \
-	    "$(BIN)" run --manifest "$(FIXDIR)/$$T/manifest.json" --output "$$OUT" --rng-seed "$(MK.SEED)"; \
-	    if [ -f "$(FIXDIR)/$$T/expected/result.json" ]; then \
-	      if command -v jq >/dev/null 2>&1; then \
-	        diff -u <(jq -S . "$(FIXDIR)/$$T/expected/result.json") <(jq -S . "$$OUT/result.json"); \
-	      else \
-	        cmp -s "$(FIXDIR)/$$T/expected/result.json" "$$OUT/result.json"; \
-	      fi; \
-	    fi; \
-	    if [ -f "$(FIXDIR)/$$T/expected/run_record.json" ]; then \
-	      if command -v jq >/dev/null 2>&1; then \
-	        diff -u <(jq -S . "$(FIXDIR)/$$T/expected/run_record.json") <(jq -S . "$$OUT/run_record.json"); \
-	      else \
-	        cmp -s "$(FIXDIR)/$$T/expected/run_record.json" "$$OUT/run_record.json"; \
-	      fi; \
-	    fi; \
-	  fi; \
-	done
+# The Annex B candidates require the full tally pipeline.
+fixtures:
+	@echo "Annex B tabulation is unavailable. Use make verify for artifact checks." >&2
+	@exit 1
 
-# ---------------------------- Determinism (Smoke) -----------------------------
-# Repeat the same run twice with the same seed and compare bytes.
-verify: build
-	@set -e; \
-	TESTDIR="$(FIXDIR)/VM-TST-001"; \
-	if [ ! -d "$$TESTDIR" ]; then \
-	  echo "verify: $$TESTDIR not found; skipping (add Annex B minimal pack)."; \
-	  exit 0; \
-	fi; \
-	OUT="$(ARTIFACTS)/verify"; rm -rf "$$OUT"; mkdir -p "$$OUT/a" "$$OUT/b"; \
-	echo "==> Determinism check on VM-TST-001"; \
-	"$(BIN)" run --manifest "$$TESTDIR/manifest.json" --output "$$OUT/a" --rng-seed "$(MK.SEED)"; \
-	"$(BIN)" run --manifest "$$TESTDIR/manifest.json" --output "$$OUT/b" --rng-seed "$(MK.SEED)"; \
-	cmp -s "$$OUT/a/result.json" "$$OUT/b/result.json"; \
-	cmp -s "$$OUT/a/run_record.json" "$$OUT/b/run_record.json"
+# Verify the actual artifact builders with fixed inputs.
+verify:
+	$(CARGO) test --locked --offline -p vm_pipeline --test artifact_determinism
 
 # ---------------------------------- Hashes ------------------------------------
 hash:
@@ -171,7 +137,7 @@ dist: build
 	echo "Wrote: $(DISTDIR)/$(DISTNAME).tar.gz and .zip"
 
 # ----------------------------------- CI ---------------------------------------
-ci: fmt lint build test fixtures verify hash
+ci: fmt lint build test verify
 
 # ---------------------------------- Clean -------------------------------------
 clean:

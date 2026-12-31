@@ -103,7 +103,7 @@ where
     items.sort_by(|a, b| a.stable_cmp(b));
     let mut it = items.into_iter();
     let first = it.next().unwrap();
-    Some(it.fold(first, |acc, x| combine(acc, x)))
+    Some(it.fold(first, combine))
 }
 
 /* -------------------------------------------------------------------------- */
@@ -132,9 +132,14 @@ pub trait HashCanon {
 mod tests {
     use super::*;
     use crate::tokens::{OptionId, UnitId};
+    use alloc::vec;
 
-    fn oid(s: &str) -> OptionId { s.parse().unwrap() }
-    fn uid(s: &str) -> UnitId { s.parse().unwrap() }
+    fn oid(s: &str) -> OptionId {
+        s.parse().unwrap()
+    }
+    fn uid(s: &str) -> UnitId {
+        s.parse().unwrap()
+    }
 
     #[test]
     fn unit_sort_is_lex() {
@@ -147,22 +152,41 @@ mod tests {
     #[test]
     fn option_sort_by_index_then_id() {
         let mut xs = vec![
-            OptionItem { option_id: oid("O-B"), name: "b".into(), order_index: 1 },
-            OptionItem { option_id: oid("O-A"), name: "a".into(), order_index: 1 },
-            OptionItem { option_id: oid("O-C"), name: "c".into(), order_index: 0 },
+            OptionItem {
+                option_id: oid("O-B"),
+                name: "b".into(),
+                order_index: 1,
+            },
+            OptionItem {
+                option_id: oid("O-A"),
+                name: "a".into(),
+                order_index: 1,
+            },
+            OptionItem {
+                option_id: oid("O-C"),
+                name: "c".into(),
+                order_index: 0,
+            },
         ];
         sort_options_canonical(&mut xs);
-        let got: Vec<(&str, u16)> = xs.iter().map(|o| (o.option_id.as_str(), o.order_index)).collect();
+        let got: Vec<(&str, u16)> = xs
+            .iter()
+            .map(|o| (o.option_id.as_str(), o.order_index))
+            .collect();
         assert_eq!(got, vec![("O-C", 0), ("O-A", 1), ("O-B", 1)]);
     }
 
     #[derive(Clone, Debug, PartialEq, Eq)]
     struct Sum(u32);
     impl StableReduce for Sum {
-        fn identity() -> Self { Sum(0) }
+        fn identity() -> Self {
+            Sum(0)
+        }
     }
     impl StableOrd for Sum {
-        fn stable_cmp(&self, other: &Self) -> Ordering { self.0.cmp(&other.0) }
+        fn stable_cmp(&self, other: &Self) -> Ordering {
+            self.0.cmp(&other.0)
+        }
     }
 
     #[test]

@@ -23,16 +23,16 @@ report-html = ["vm_report?/render_html"]
 
 # --- Dependencies (workspace-pinned for determinism) ---
 [dependencies]
-tauri       = { workspace = true, features = ["fs-all", "dialog-all", "shell-open"] }
-serde       = { workspace = true, features = ["derive"] }
-serde_json  = { workspace = true }
+tauri       = { version = "1.5", features = ["fs-all", "dialog-all", "shell-open"] }
+serde       = { version = "1", features = ["derive"] }
+serde_json  = "1"
 
 # Internal crates (path/workspace). Keep optional where not always needed.
-vm_core     = { workspace = true }
-vm_io       = { workspace = true }
-vm_algo     = { workspace = true }
-vm_pipeline = { workspace = true, optional = true }
-vm_report   = { workspace = true, optional = true, default-features = false }
+vm_core     = { path = "../../vm_core" }
+vm_io       = { path = "../../vm_io" }
+vm_algo     = { path = "../../vm_algo" }
+vm_pipeline = { path = "../../vm_pipeline", optional = true }
+vm_report   = { path = "../../vm_report", optional = true, default-features = false }
 
 # If your workspace doesn't define these, replace `workspace = true` with pinned versions or local paths, e.g.:
 # tauri = { version = "=1.5.12", features = ["fs-all","dialog-all","shell-open"] }
@@ -41,7 +41,7 @@ vm_report   = { workspace = true, optional = true, default-features = false }
 
 # --- Build dependencies ---
 [build-dependencies]
-tauri-build = { workspace = true }
+tauri-build = "1"
 
 # --- Target-specific (optional, local-only tooling) ---
 [target."cfg(windows)".dependencies]

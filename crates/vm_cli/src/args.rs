@@ -63,9 +63,13 @@ pub struct Args {
     #[arg(long, value_parser = parse_seed)]
     pub seed: Option<u64>,
 
-    /// Validate inputs only (load + schema/domain/ref/order), do not run the engine.
+    /// Reserved for full input validation, unavailable in this build.
     #[arg(long)]
     pub validate_only: bool,
+
+    /// Check local manifest paths and any declared input digests, without tabulation.
+    #[arg(long, requires = "manifest", conflicts_with_all = ["validate_only", "seed", "render", "adjacency", "autonomy"])]
+    pub check_manifest: bool,
 
     /// Suppress non-essential stdout logs.
     #[arg(long)]
@@ -76,12 +80,10 @@ pub struct Args {
 /// Keep messages short/stable (handy for scripts/tests).
 #[derive(Debug)]
 pub enum CliError {
-    BadCombo(&'static str),
     Missing(&'static str),
     BallotsTallyChoice,
     NonLocalPath(String),
     NotFound(String),
-    BadSeed(String),
     ManifestQuick(&'static str),
 }
 
@@ -89,12 +91,10 @@ impl std::fmt::Display for CliError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         use CliError::*;
         match self {
-            BadCombo(s) => write!(f, "invalid flag combination: {s}"),
             Missing(s) => write!(f, "missing required flag: {s}"),
             BallotsTallyChoice => write!(f, "both or neither of --ballots/--tally provided"),
             NonLocalPath(p) => write!(f, "path must be local file (no scheme): {p}"),
             NotFound(p) => write!(f, "file not found: {p}"),
-            BadSeed(s) => write!(f, "invalid seed: {s}"),
             ManifestQuick(s) => write!(f, "manifest quick-check failed: {s}"),
         }
     }
@@ -113,7 +113,8 @@ pub fn parse_seed(s: &str) -> Result<u64, String> {
         }
         u64::from_str_radix(rest, 16).map_err(|_| "hex seed out of range".into())
     } else {
-        s.parse::<u64>().map_err(|_| "decimal seed must be a valid u64".into())
+        s.parse::<u64>()
+            .map_err(|_| "decimal seed must be a valid u64".into())
     }
 }
 
@@ -121,7 +122,10 @@ pub fn parse_seed(s: &str) -> Result<u64, String> {
 #[inline]
 fn has_scheme(s: &str) -> bool {
     let lower = s.trim().to_ascii_lowercase();
-    lower.contains("://") || lower.starts_with("http:") || lower.starts_with("https:") || lower.starts_with("file:")
+    lower.contains("://")
+        || lower.starts_with("http:")
+        || lower.starts_with("https:")
+        || lower.starts_with("file:")
 }
 
 /// Ensure a provided path string is local (no scheme); path existence is checked later.
@@ -164,12 +168,7 @@ fn iter_all_paths(args: &Args) -> impl Iterator<Item = &Path> {
 // parse_and_validate(), mode checks, filesystem checks, manifest quick-check,
 // normalization helpers, and unit tests.
 
-use std::{
-    env,
-    fs,
-    io::Read,
-    path::{Path, PathBuf},
-};
+use std::{env, fs, io::Read};
 
 /// Entry point used by main.rs
 pub fn parse_and_validate() -> Result<Args, CliError> {
@@ -202,32 +201,29 @@ pub fn parse_and_validate() -> Result<Args, CliError> {
 
 /// Manifest mode validation: require local file and quick-check minimal shape.
 fn validate_manifest_mode(a: &Args) -> Result<(), CliError> {
-    let path = a
-        .manifest
-        .as_ref()
-        .ok_or(CliError::Missing("--manifest"))?;
+    let path = a.manifest.as_ref().ok_or(CliError::Missing("--manifest"))?;
 
     ensure_local_exists(path, "--manifest")?;
 
     // Read bounded bytes for quick-check (no JSON parse here)
     const MAX_BYTES: usize = 4 * 1024 * 1024;
-    let mut f = fs::File::open(path)
+    let f = fs::File::open(path)
         .map_err(|_| CliError::NotFound(format!("--manifest {}", path.display())))?;
     let mut buf = Vec::new();
-    f.take(MAX_BYTES as u64)
+    f.take(MAX_BYTES as u64 + 1)
         .read_to_end(&mut buf)
         .map_err(|_| CliError::ManifestQuick("unable to read manifest file"))?;
 
+    if buf.len() > MAX_BYTES {
+        return Err(CliError::ManifestQuick("manifest exceeds 4 MiB"));
+    }
     quick_check_manifest_bytes(&buf)
 }
 
 /// Explicit mode validation: require registry+params and exactly one of ballots XOR tally.
 /// Also check existence for all provided input files (adjacency/autonomy optional).
 fn validate_explicit_mode(a: &Args) -> Result<(), CliError> {
-    let reg = a
-        .registry
-        .as_ref()
-        .ok_or(CliError::Missing("--registry"))?;
+    let reg = a.registry.as_ref().ok_or(CliError::Missing("--registry"))?;
     let par = a.params.as_ref().ok_or(CliError::Missing("--params"))?;
 
     // Exactly one of ballots XOR tally
@@ -256,7 +252,8 @@ fn validate_explicit_mode(a: &Args) -> Result<(), CliError> {
 /// Ensure a path is local (no scheme) and exists as a regular file.
 fn ensure_local_exists(p: &Path, label: &'static str) -> Result<(), CliError> {
     ensure_local_path(p)?;
-    let meta = fs::metadata(p).map_err(|_| CliError::NotFound(format!("{label} {}", p.display())))?;
+    let meta =
+        fs::metadata(p).map_err(|_| CliError::NotFound(format!("{label} {}", p.display())))?;
     if !meta.is_file() {
         return Err(CliError::NotFound(format!("{label} {}", p.display())));
     }
@@ -270,12 +267,14 @@ fn normalize_path(p: &Path) -> PathBuf {
         if p.is_absolute() {
             p.to_path_buf()
         } else {
-            env::current_dir().unwrap_or_else(|_| PathBuf::from(".")).join(p)
+            env::current_dir()
+                .unwrap_or_else(|_| PathBuf::from("."))
+                .join(p)
         }
     })
 }
 
-/// Lightweight manifest quick-check (no JSON parsing):
+/// Lightweight manifest quick-check:
 /// - exactly one of "ballots_path" XOR "ballot_tally_path" present
 /// - "reg_path" and "params_path" present
 /// - reject any "http://", "https://", or "file://" substrings anywhere
@@ -284,10 +283,15 @@ pub fn quick_check_manifest_bytes(bytes: &[u8]) -> Result<(), CliError> {
     let text = std::str::from_utf8(bytes)
         .map_err(|_| CliError::ManifestQuick("manifest must be UTF-8"))?;
 
-    let has_ballots = text.contains("\"ballots_path\"") || text.contains("'ballots_path'");
-    let has_tally = text.contains("\"ballot_tally_path\"") || text.contains("'ballot_tally_path'");
-    let has_reg = text.contains("\"reg_path\"") || text.contains("'reg_path'");
-    let has_params = text.contains("\"params_path\"") || text.contains("'params_path'");
+    let value: serde_json::Value =
+        serde_json::from_slice(bytes).map_err(|_| CliError::ManifestQuick("invalid JSON"))?;
+    let obj = value
+        .as_object()
+        .ok_or(CliError::ManifestQuick("expected a JSON object"))?;
+    let has_ballots = obj.contains_key("ballots_path");
+    let has_tally = obj.contains_key("ballot_tally_path");
+    let has_reg = obj.contains_key("reg_path");
+    let has_params = obj.contains_key("params_path");
 
     if !(has_ballots ^ has_tally) {
         return Err(CliError::ManifestQuick(
@@ -301,32 +305,12 @@ pub fn quick_check_manifest_bytes(bytes: &[u8]) -> Result<(), CliError> {
         return Err(CliError::ManifestQuick("missing params_path"));
     }
     if text.contains("http://") || text.contains("https://") || text.contains("file://") {
-        return Err(CliError::ManifestQuick("URLs are not allowed (offline only)"));
+        return Err(CliError::ManifestQuick(
+            "URLs are not allowed (offline only)",
+        ));
     }
 
-    // Very light 64-hex scan after occurrences of "sha256"
-    let mut i = 0usize;
-    while let Some(pos) = text[i..].find("sha256") {
-        let start = i + pos;
-        // Find the next quoted string after the key
-        if let Some(q1_rel) = text[start..].find('"') {
-            let q1 = start + q1_rel;
-            if let Some(q2_rel) = text[q1 + 1..].find('"') {
-                let q2 = q1 + 1 + q2_rel;
-                let candidate = &text[q1 + 1..q2];
-                if candidate.len() == 64 && candidate.chars().all(|c| c.is_ascii_hexdigit()) {
-                    // looks fine
-                } else {
-                    return Err(CliError::ManifestQuick("sha256 field present but not 64-hex"));
-                }
-                i = q2 + 1;
-                continue;
-            }
-        }
-        // if no quoted value found, just move past "sha256"
-        i = start + 6;
-    }
-
+    // The typed manifest reader validates digest shapes and compares the actual bytes.
     Ok(())
 }
 
@@ -358,7 +342,8 @@ mod tests {
 
     #[test]
     fn quick_check_manifest_requires_exactly_one() {
-        let both = br#"{"reg_path":"r","params_path":"p","ballots_path":"b","ballot_tally_path":"t"}"#;
+        let both =
+            br#"{"reg_path":"r","params_path":"p","ballots_path":"b","ballot_tally_path":"t"}"#;
         assert!(quick_check_manifest_bytes(both).is_err());
 
         let neither = br#"{"reg_path":"r","params_path":"p"}"#;

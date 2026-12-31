@@ -12,20 +12,13 @@
 //
 // NOTE: Adjust these import paths (UnitId, OptionId, Turnout, TabError) to your tree.
 
-#![cfg_attr(not(feature = "std"), no_std)]
-
-extern crate alloc;
-
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
 use core::cmp::Ordering;
 
-// ---- Adjust these imports to your actual crate layout -----------------------
-use crate::errors::TabError; // e.g., crate::errors::TabError or crate::error::TabError
-use vm_core::ids::{OptionId, UnitId}; // e.g., vm_core::ids::{OptionId, UnitId}
-use vm_core::models::Turnout;         // e.g., vm_core::models::Turnout { valid_ballots: u64 }
-// -----------------------------------------------------------------------------
+use crate::{errors::TabError, Turnout};
+use vm_core::ids::{OptionId, UnitId};
 
 /// Borrowed ranked ballot: ordered preferences, most-preferred first.
 /// Upstream validation guarantees all `OptionId`s are members of `options`.
@@ -42,14 +35,14 @@ pub fn build_order_index(
 ) -> Result<BTreeMap<OptionId, usize>, TabError> {
     let mut seen = BTreeSet::new();
     let mut idx = BTreeMap::new();
-    for (i, &opt) in options.iter().enumerate() {
-        if !seen.insert(opt) {
+    for (i, opt) in options.iter().enumerate() {
+        if !seen.insert(opt.clone()) {
             return Err(TabError::DuplicateOptionInRegistry {
                 unit_id,
-                option_id: opt,
+                option_id: opt.clone(),
             });
         }
-        idx.insert(opt, i);
+        idx.insert(opt.clone(), i);
     }
     Ok(idx)
 }
@@ -60,9 +53,9 @@ pub fn next_active_pref(
     ballot: &RankedBallot<'_>,
     eliminated: &BTreeSet<OptionId>,
 ) -> Option<OptionId> {
-    for &opt in ballot.prefs.iter() {
-        if !eliminated.contains(&opt) {
-            return Some(opt);
+    for opt in ballot.prefs {
+        if !eliminated.contains(opt) {
+            return Some(opt.clone());
         }
     }
     None
@@ -82,7 +75,7 @@ pub fn tally_current_first_choices(
         if let Some(opt) = next_active_pref(b, eliminated) {
             continuing = continuing.saturating_add(1);
             // deterministic map key order via BTreeMap
-            let entry = counts.entry(opt).or_insert(0);
+            let entry = counts.entry(opt.clone()).or_insert(0);
             *entry = entry.saturating_add(1);
         }
     }
@@ -100,10 +93,10 @@ pub fn check_majority(
         return None;
     }
     let threshold = (continuing_ballots / 2) + 1;
-    let mut best: Option<(u64, OptionId)> = None;
+    let mut best: Option<(u64, &OptionId)> = None;
 
-    for &opt in continuing_options.iter() {
-        let c = *counts.get(&opt).unwrap_or(&0);
+    for opt in continuing_options {
+        let c = *counts.get(opt).unwrap_or(&0);
         if c >= threshold {
             // majority found; if multiple meet, pick deterministically by OptionId
             match best {
@@ -116,7 +109,7 @@ pub fn check_majority(
             }
         }
     }
-    best.map(|(_, opt)| opt)
+    best.map(|(_, opt)| opt.clone())
 }
 
 /// Deterministically pick the **lowest** option to eliminate:
@@ -130,12 +123,12 @@ pub fn pick_lowest_to_eliminate(
     order_index: &BTreeMap<OptionId, usize>,
     eligible: &BTreeSet<OptionId>,
 ) -> Option<OptionId> {
-    let mut best: Option<(u64, usize, OptionId)> = None;
+    let mut best: Option<(u64, usize, &OptionId)> = None;
 
-    for &opt in eligible.iter() {
-        let tally = *counts.get(&opt).unwrap_or(&0);
+    for opt in eligible {
+        let tally = *counts.get(opt).unwrap_or(&0);
         let ord = *order_index
-            .get(&opt)
+            .get(opt)
             .expect("order_index must contain every eligible option");
 
         match best {
@@ -151,7 +144,7 @@ pub fn pick_lowest_to_eliminate(
                     Ordering::Equal => match ord.cmp(&bo) {
                         Ordering::Less => Ordering::Less,
                         Ordering::Greater => Ordering::Greater,
-                        Ordering::Equal => opt.cmp(&boi),
+                        Ordering::Equal => opt.cmp(boi),
                     },
                 };
                 if cmp == Ordering::Less {
@@ -161,7 +154,7 @@ pub fn pick_lowest_to_eliminate(
         }
     }
 
-    best.map(|t| t.2) // NOTE: correct tuple index (.2), not .3
+    best.map(|t| t.2.clone()) // NOTE: correct tuple index (.2), not .3
 }
 // crates/vm_algo/src/tabulation/ranked_irv.rs
 //
@@ -184,13 +177,13 @@ pub fn tabulate_ranked_irv_in_registry_order_vec(
     _turnout: &Turnout, // kept for API parity; IRV uses ballots directly
 ) -> Result<(Vec<(OptionId, u64)>, OptionId), TabError> {
     // Build canonical order index, detecting duplicates.
-    let order_index = build_order_index(unit_id, options)?;
+    let order_index = build_order_index(unit_id.clone(), options)?;
 
     // Eligible options = all registry options at start.
     let mut eliminated: BTreeSet<OptionId> = BTreeSet::new();
     let mut eligible: BTreeSet<OptionId> = BTreeSet::new();
-    for &opt in options.iter() {
-        eligible.insert(opt);
+    for opt in options {
+        eligible.insert(opt.clone());
     }
 
     // Guard: must have at least one option.
@@ -202,16 +195,17 @@ pub fn tabulate_ranked_irv_in_registry_order_vec(
     loop {
         // Build continuing set (eligible \ eliminated) each round.
         let mut continuing: BTreeSet<OptionId> = BTreeSet::new();
-        for &opt in options.iter() {
-            if !eliminated.contains(&opt) {
-                continuing.insert(opt);
+        for opt in options {
+            if !eliminated.contains(opt) {
+                continuing.insert(opt.clone());
             }
         }
 
         // If only one option remains, declare it as winner (exhaustive elimination).
         if continuing.len() == 1 {
-            let winner = *continuing.iter().next().expect("len==1");
-            let final_counts = finalize_counts_in_registry_order(&continuing, &BTreeMap::new(), options);
+            let winner = continuing.iter().next().expect("len==1").clone();
+            let final_counts =
+                finalize_counts_in_registry_order(&continuing, &BTreeMap::new(), options);
             return Ok((final_counts, winner));
         }
 
@@ -267,22 +261,13 @@ fn finalize_counts_in_registry_order(
     options: &[OptionId],
 ) -> Vec<(OptionId, u64)> {
     let mut out: Vec<(OptionId, u64)> = Vec::with_capacity(options.len());
-    for &opt in options.iter() {
-        let c = if continuing.contains(&opt) {
-            *round_counts.get(&opt).unwrap_or(&0)
+    for opt in options {
+        let c = if continuing.contains(opt) {
+            *round_counts.get(opt).unwrap_or(&0)
         } else {
             0
         };
-        out.push((opt, c));
+        out.push((opt.clone(), c));
     }
     out
 }
-
-// ---- Error type expectation --------------------------------------------------
-//
-// This part assumes the following additional `TabError` variants exist:
-// - NoOptions { unit_id: UnitId }
-// - NoEliminationCandidate { unit_id: UnitId }
-//
-// If names/fields differ in your repo, adjust the error returns above.
-// -----------------------------------------------------------------------------

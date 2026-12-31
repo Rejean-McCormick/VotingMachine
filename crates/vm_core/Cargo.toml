@@ -16,10 +16,12 @@ crate-type = ["rlib"]
 [features]
 default = ["std"]
 std = []
-serde = ["dep:serde"]              # opt-in serde derives on core types
+serde = ["smol_str/serde"]         # opt-in serde derives on core types
 
 [dependencies]
-serde       = { version = "1", features = ["derive"], optional = true, default-features = false }
+serde       = { version = "1", features = ["alloc", "derive"], default-features = false }
+serde_json  = { version = "1", features = ["alloc"], default-features = false }
+smol_str    = { version = "0.2", default-features = false }
 rand_core   = { version = "0.6", default-features = false }
 rand_chacha = { version = "0.3", default-features = false }
 

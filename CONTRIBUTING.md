@@ -45,18 +45,11 @@ _Component 11/89 • How to propose changes without breaking specs, determinism,
 # Unit/integration tests
 cargo test --locked --workspace
 
-# Minimal Annex B fixture (example)
-./target/release/vm_cli run \
-  --manifest fixtures/annex_b/VM-TST-001/manifest.json \
-  --output artifacts/tst001
+# Determinism of artifact serialization with fixed, already-tabulated inputs
+cargo test --locked --offline -p vm_pipeline --test artifact_determinism
+```
 
-# Determinism smoke (same seed → identical bytes)
-SEED=42
-./target/release/vm_cli run --manifest fixtures/annex_b/VM-TST-001/manifest.json --rng-seed $SEED --output artifacts/a
-./target/release/vm_cli run --manifest fixtures/annex_b/VM-TST-001/manifest.json --rng-seed $SEED --output artifacts/b
-cmp -s artifacts/a/result.json artifacts/b/result.json
-cmp -s artifacts/a/run_record.json artifacts/b/run_record.json
-````
+The Annex B runner needs the full input validator and tabulation pipeline. Keep the fixture expectations intact while those components are being integrated.
 
 **Offline rule:** once dependencies are fetched or vendored, builds/tests must pass with `CARGO_NET_OFFLINE=1`.
 

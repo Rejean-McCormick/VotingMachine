@@ -2,20 +2,25 @@
 //! Canonical variable types, enums, and Params with safe defaults.
 //! Part 2 will add validation helpers and FID inclusion lists (no mid-block splits).
 
-use std::collections::BTreeMap;
-use serde::{Deserialize, Deserializer, Serialize};
+use alloc::{
+    collections::{BTreeMap, BTreeSet},
+    format,
+    string::{String, ToString},
+    vec::Vec,
+};
 use serde::de::{Error as DeError, Unexpected};
-use serde_json::{self as json};
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::{self as json, Value};
 
 /// ------------ Utilities ------------
 
 /// Allow only safe token chars and length (1..=64).
 fn is_token(s: &str) -> bool {
-    if s.is_empty() || s.len() > 64 { return false; }
-    s.chars().all(|c|
-        c.is_ascii_alphanumeric() ||
-        matches!(c, '_' | '-' | '.' | ':')
-    )
+    if s.is_empty() || s.len() > 64 {
+        return false;
+    }
+    s.chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | ':'))
 }
 
 /// ------------ Macros ------------
@@ -36,22 +41,34 @@ macro_rules! serde_enum {
 
 /// ------------ Newtypes with invariants (validated on de/ser) ------------
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 pub struct StringToken(String);
 
 impl StringToken {
     pub fn new(s: impl Into<String>) -> Result<Self, String> {
         let s = s.into();
-        if is_token(&s) { Ok(Self(s)) } else { Err(format!("invalid token: {s}")) }
+        if is_token(&s) {
+            Ok(Self(s))
+        } else {
+            Err(format!("invalid token: {s}"))
+        }
     }
-    pub fn as_str(&self) -> &str { &self.0 }
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
 }
 
 impl<'de> Deserialize<'de> for StringToken {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let s = String::deserialize(d)?;
-        if is_token(&s) { Ok(StringToken(s)) }
-        else { Err(D::Error::invalid_value(Unexpected::Str(&s), &"token [A-Za-z0-9_.:-], len 1..=64")) }
+        if is_token(&s) {
+            Ok(StringToken(s))
+        } else {
+            Err(D::Error::invalid_value(
+                Unexpected::Str(&s),
+                &"token [A-Za-z0-9_.:-], len 1..=64",
+            ))
+        }
     }
 }
 
@@ -60,23 +77,50 @@ pub struct Pct(u8); // 0..=100
 
 impl Pct {
     pub fn new(v: u8) -> Result<Self, String> {
-        if v <= 100 { Ok(Self(v)) } else { Err(format!("pct out of range: {v}")) }
+        if v <= 100 {
+            Ok(Self(v))
+        } else {
+            Err(format!("pct out of range: {v}"))
+        }
     }
-    pub fn as_u8(self) -> u8 { self.0 }
+    pub fn as_u8(self) -> u8 {
+        self.0
+    }
 }
 
 impl<'de> Deserialize<'de> for Pct {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let v = u8::deserialize(d)?;
-        if v <= 100 { Ok(Pct(v)) }
-        else { Err(D::Error::invalid_value(Unexpected::Unsigned(v as u64), &"0..=100")) }
+        if v <= 100 {
+            Ok(Pct(v))
+        } else {
+            Err(D::Error::invalid_value(
+                Unexpected::Unsigned(v as u64),
+                &"0..=100",
+            ))
+        }
     }
 }
 
-/// ------------ Canonical enums (wire tokens explicit) ------------
+// Canonical enums with explicit wire tokens.
 
 serde_enum!(AlgorithmVariant => {
     V1 = "v1"
+});
+
+serde_enum!(AllocationMethod => {
+    DHondt = "dhondt",
+    SainteLague = "sainte_lague"
+});
+
+serde_enum!(OverhangPolicy => {
+    AllowOverhang = "allow_overhang",
+    CompensateOthers = "compensate_others",
+    AddTotalSeats = "add_total_seats"
+});
+
+serde_enum!(TotalSeatsModel => {
+    FromShare = "from_share"
 });
 
 serde_enum!(FrontierMode => {
@@ -161,7 +205,7 @@ pub struct Params {
     // Included — identification / release
     pub v001_release: StringToken,
     pub v002_region: StringToken,
-    pub v003_phase: u8,                 // domain: 0..=6 (validated later)
+    pub v003_phase: u8, // domain: 0..=6 (validated later)
     pub v004_dataset_id: StringToken,
     pub v005_run_id: StringToken,
     pub v006_engine_version: StringToken,
@@ -174,13 +218,13 @@ pub struct Params {
     pub v027: i64,
     pub v028: i64,
 
-    pub v029_symmetry_exceptions: Vec<StringToken>,       // will be dedup/sorted in validation
+    pub v029_symmetry_exceptions: Vec<StringToken>, // will be dedup/sorted in validation
     pub v030_eligibility_override_list: Vec<EligibilityOverride>, // dedup/sorted in validation
     pub v031_ballot_integrity_floor: Pct,
 
     // Included — frontier behavior
     pub v040_frontier_mode: FrontierMode,
-    pub v041_frontier_cut: f32,         // consider fixed-point if cross-lang canonicalization is an issue
+    pub v041_frontier_cut: f32, // consider fixed-point if cross-lang canonicalization is an issue
     pub v042_frontier_strategy: FrontierStrategy,
     pub v045_protected_area_override: ProtectedAreaOverride,
     pub v046_autonomy_package_map: AutonomyPackageMap,
@@ -254,40 +298,54 @@ impl Default for Params {
             v033_ties_section_visibility: None,
             v034_frontier_map_enabled: Some(false), // FIX: do not default to true when frontier is off
             v035_sensitivity_analysis_enabled: Some(false),
-            v052_tie_seed: None,                    // FIX: do not set a seed by default
+            v052_tie_seed: None, // FIX: do not set a seed by default
             v060_majority_label_threshold: None,
             v061_decisiveness_label_policy: Some(DecisivenessLabelPolicy::DynamicMargin),
             v062_explanations_enabled: None,
         }
     }
 }
-//! variables.rs — Part 2/2
-//! Validation helpers, normalization for FID, and the canonical Included/Excluded lists.
-
-use std::collections::{BTreeMap, BTreeSet};
-use serde_json::{self as json, Value};
-
-use super::{
-    StringToken, Pct,
-    AlgorithmVariant, FrontierMode, FrontierStrategy, ProtectedAreaOverride,
-    FrontierBackoffPolicy, FrontierStrictness, TiePolicy, UnitSortOrder,
-    TiesSectionVisibility, DecisivenessLabelPolicy, EligibilityMode,
-    EligibilityOverride, Params,
-};
 
 /// -------- Canonical variable lists (for FID computation) --------
 /// Included variables affect the Formula ID (FID).
 pub const FID_KEYS: &[&str] = &[
-    "VM-VAR-001","VM-VAR-002","VM-VAR-003","VM-VAR-004","VM-VAR-005","VM-VAR-006","VM-VAR-007",
-    "VM-VAR-024","VM-VAR-025","VM-VAR-026","VM-VAR-027","VM-VAR-028","VM-VAR-029","VM-VAR-030","VM-VAR-031",
-    "VM-VAR-040","VM-VAR-041","VM-VAR-042","VM-VAR-045","VM-VAR-046","VM-VAR-047","VM-VAR-048","VM-VAR-049",
-    "VM-VAR-050","VM-VAR-073",
+    "VM-VAR-001",
+    "VM-VAR-002",
+    "VM-VAR-003",
+    "VM-VAR-004",
+    "VM-VAR-005",
+    "VM-VAR-006",
+    "VM-VAR-007",
+    "VM-VAR-024",
+    "VM-VAR-025",
+    "VM-VAR-026",
+    "VM-VAR-027",
+    "VM-VAR-028",
+    "VM-VAR-029",
+    "VM-VAR-030",
+    "VM-VAR-031",
+    "VM-VAR-040",
+    "VM-VAR-041",
+    "VM-VAR-042",
+    "VM-VAR-045",
+    "VM-VAR-046",
+    "VM-VAR-047",
+    "VM-VAR-048",
+    "VM-VAR-049",
+    "VM-VAR-050",
+    "VM-VAR-073",
 ];
 
 /// Excluded variables do NOT enter FID (presentation/runtime).
 pub const EXCLUDED_KEYS: &[&str] = &[
-    "VM-VAR-032","VM-VAR-033","VM-VAR-034","VM-VAR-035",
-    "VM-VAR-052","VM-VAR-060","VM-VAR-061","VM-VAR-062",
+    "VM-VAR-032",
+    "VM-VAR-033",
+    "VM-VAR-034",
+    "VM-VAR-035",
+    "VM-VAR-052",
+    "VM-VAR-060",
+    "VM-VAR-061",
+    "VM-VAR-062",
 ];
 
 /// Deterministic key iteration for FID construction.
@@ -306,27 +364,42 @@ impl Params {
     }
 
     fn normalize_v029_symmetry_exceptions(&mut self) {
-        if self.v029_symmetry_exceptions.is_empty() { return; }
+        if self.v029_symmetry_exceptions.is_empty() {
+            return;
+        }
         // Dedup + sort (by token string)
-        let mut set: BTreeSet<String> =
-            self.v029_symmetry_exceptions.iter().map(|t| t.as_str().to_string()).collect();
-        self.v029_symmetry_exceptions = set.into_iter()
+        let set: BTreeSet<String> = self
+            .v029_symmetry_exceptions
+            .iter()
+            .map(|t| t.as_str().to_string())
+            .collect();
+        self.v029_symmetry_exceptions = set
+            .into_iter()
             .map(|s| StringToken::new(s).expect("token"))
             .collect();
     }
 
     fn normalize_v030_eligibility_overrides(&mut self) {
-        if self.v030_eligibility_override_list.is_empty() { return; }
+        if self.v030_eligibility_override_list.is_empty() {
+            return;
+        }
         // Dedup on (unit_id, mode), sort by unit_id then mode token
         let mut uniq = BTreeMap::<(String, &'static str), EligibilityMode>::new();
         for e in self.v030_eligibility_override_list.drain(..) {
-            let key = (e.unit_id.as_str().to_string(), token_of_eligibility_mode(e.mode));
+            let key = (
+                e.unit_id.as_str().to_string(),
+                token_of_eligibility_mode(e.mode),
+            );
             uniq.entry(key).or_insert(e.mode);
         }
-        let mut out: Vec<EligibilityOverride> = uniq.into_iter().map(|((unit, _), mode)| {
-            EligibilityOverride { unit_id: StringToken::new(unit).expect("token"), mode }
-        }).collect();
-        out.sort_by(|a,b| {
+        let mut out: Vec<EligibilityOverride> = uniq
+            .into_iter()
+            .map(|((unit, _), mode)| EligibilityOverride {
+                unit_id: StringToken::new(unit).expect("token"),
+                mode,
+            })
+            .collect();
+        out.sort_by(|a, b| {
             let ka = (a.unit_id.as_str(), token_of_eligibility_mode(a.mode));
             let kb = (b.unit_id.as_str(), token_of_eligibility_mode(b.mode));
             ka.cmp(&kb)
@@ -348,7 +421,7 @@ impl Params {
 fn token_of_eligibility_mode(m: EligibilityMode) -> &'static str {
     match m {
         EligibilityMode::Allow => "allow",
-        EligibilityMode::Deny  => "deny",
+        EligibilityMode::Deny => "deny",
     }
 }
 
@@ -367,16 +440,24 @@ impl Params {
     pub fn validate_domains(&self) -> VarsResult<()> {
         // Phase: 0..=6
         if self.v003_phase > 6 {
-            return Err(VarsError::Domain(format!("v003_phase out of range: {}", self.v003_phase)));
+            return Err(VarsError::Domain(format!(
+                "v003_phase out of range: {}",
+                self.v003_phase
+            )));
         }
         // Percent ranges (already enforced by Pct; treat as defense-in-depth)
         let p = self.v031_ballot_integrity_floor.as_u8();
         if p > 100 {
-            return Err(VarsError::Domain(format!("v031_ballot_integrity_floor out of range: {}", p)));
+            return Err(VarsError::Domain(format!(
+                "v031_ballot_integrity_floor out of range: {}",
+                p
+            )));
         }
         // Frontier band window: 0.0..=1.0 and finite
-        if !self.v047_frontier_band_window.is_finite() ||
-            self.v047_frontier_band_window < 0.0 || self.v047_frontier_band_window > 1.0 {
+        if !self.v047_frontier_band_window.is_finite()
+            || self.v047_frontier_band_window < 0.0
+            || self.v047_frontier_band_window > 1.0
+        {
             return Err(VarsError::Domain(format!(
                 "v047_frontier_band_window must be finite in [0.0,1.0], got {}",
                 self.v047_frontier_band_window
@@ -387,8 +468,12 @@ impl Params {
             return Err(VarsError::Domain("v041_frontier_cut must be finite".into()));
         }
         // Release-specific coarse guards on v026..v028 (prevent unbounded FID drift)
-        for (k, v) in [("v026", self.v026), ("v027", self.v027), ("v028", self.v028)] {
-            if v.abs() > 10_000 {
+        for (k, v) in [
+            ("v026", self.v026),
+            ("v027", self.v027),
+            ("v028", self.v028),
+        ] {
+            if v.unsigned_abs() > 10_000 {
                 return Err(VarsError::Domain(format!("{k} magnitude too large: {v}")));
             }
         }
@@ -400,14 +485,14 @@ impl Params {
             && self.v034_frontier_map_enabled == Some(true)
         {
             return Err(VarsError::Consistency(
-                "v034_frontier_map_enabled=true while v040_frontier_mode='none'".into()
+                "v034_frontier_map_enabled=true while v040_frontier_mode='none'".into(),
             ));
         }
 
         // RNG seed must not be set unless policy is random (actual tie occurrence is checked at run time)
         if self.v052_tie_seed.is_some() && !matches!(self.v050_tie_policy, TiePolicy::Random) {
             return Err(VarsError::Consistency(
-                "v052_tie_seed provided but v050_tie_policy is not 'random'".into()
+                "v052_tie_seed provided but v050_tie_policy is not 'random'".into(),
             ));
         }
 
@@ -472,7 +557,7 @@ pub fn check_included_excluded_sets() -> Result<(), String> {
         return Err("Included and Excluded sets overlap".into());
     }
     // Spot-check presence of required keys
-    for k in ["VM-VAR-001","VM-VAR-007","VM-VAR-050","VM-VAR-073"] {
+    for k in ["VM-VAR-001", "VM-VAR-007", "VM-VAR-050", "VM-VAR-073"] {
         if !inc.contains(k) {
             return Err(format!("missing required Included key: {k}"));
         }

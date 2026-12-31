@@ -7,10 +7,13 @@
 //!
 //! Part 2 adds orchestration (run functions, self-verify, file IO).
 
-use sha2::{Digest, Sha256};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{self as json, Value};
+use sha2::{Digest, Sha256};
+
+pub mod resolve_ties;
+pub mod validate;
 
 /// ----- Error type -----
 #[derive(thiserror::Error, Debug)]
@@ -94,7 +97,8 @@ fn sha256_hex(bytes: &[u8]) -> String {
 
 /// Validate and normalize an RFC3339 UTC timestamp (must end with 'Z').
 fn normalize_timestamp_utc(ts: &str) -> Result<String, EngineError> {
-    let dt: DateTime<Utc> = ts.parse::<DateTime<Utc>>()
+    let dt: DateTime<Utc> = ts
+        .parse::<DateTime<Utc>>()
         .map_err(|_| EngineError::BadTimestamp(ts.to_string()))?;
     Ok(dt.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
 }
@@ -110,14 +114,14 @@ pub struct IdOnly {
 /// Result.json (canonical, outcome-carrying summary).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ResultDoc {
-    pub id: String,                // "RES:<sha256>"
-    pub formula_id: String,        // FID (sha256 of Normative Manifest)
-    pub engine_version: String,    // e.g., "VM-ENGINE v0"
-    pub created_at: String,        // RFC3339 UTC
+    pub id: String,             // "RES:<sha256>"
+    pub formula_id: String,     // FID (sha256 of Normative Manifest)
+    pub engine_version: String, // e.g., "VM-ENGINE v0"
+    pub created_at: String,     // RFC3339 UTC
     pub summary: ResultSummary,
-    pub units: Vec<UnitResult>,    // ordered
+    pub units: Vec<UnitResult>, // ordered
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub label: Option<String>,     // presentation-only; computed post-allocation
+    pub label: Option<String>, // presentation-only; computed post-allocation
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -140,15 +144,15 @@ pub struct UnitResult {
 /// RunRecord (canonical trace of a run).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RunRecordDoc {
-    pub run_id: String,            // "RUN:<timestamp>-<sha256>"
-    pub timestamp_utc: String,     // RFC3339 UTC
-    pub formula_id: String,        // same FID as in ResultDoc
-    pub determinism: Determinism,  // tie policy + rng echo (if any)
-    pub inputs: InputsEcho,        // hashes/digests of inputs used
+    pub run_id: String,                           // "RUN:<timestamp>-<sha256>"
+    pub timestamp_utc: String,                    // RFC3339 UTC
+    pub formula_id: String,                       // same FID as in ResultDoc
+    pub determinism: Determinism,                 // tie policy + rng echo (if any)
+    pub inputs: InputsEcho,                       // hashes/digests of inputs used
     pub vars_effective: json::Map<String, Value>, // Included vars actually used
-    pub outputs: RunOutputs,       // produced artifact IDs + hashes
+    pub outputs: RunOutputs,                      // produced artifact IDs + hashes
     #[serde(default)]
-    pub ties: Vec<TieEvent>,       // ordered by unit/time as produced
+    pub ties: Vec<TieEvent>, // ordered by unit/time as produced
 }
 
 /// Digest wrapper for the Normative Manifest.
@@ -197,7 +201,7 @@ pub struct FrontierEntry {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FrontierMapDoc {
-    pub id: String,        // "FR:<sha256>"
+    pub id: String, // "FR:<sha256>"
     pub created_at: String,
     pub entries: Vec<FrontierEntry>, // ordered
 }
@@ -281,52 +285,24 @@ fn finalize_frontier(noid: &FrontierMapNoId) -> Result<(FrontierMapDoc, String),
 
 /// Build a canonical RunRecord artifact.
 /// Note: `run_id` includes the timestamp and the hash of the canonical run record bytes.
-fn finalize_run_record(
-    timestamp_utc: &str,
-    formula_id: &str,
-    determinism: Determinism,
-    inputs: InputsEcho,
-    vars_effective: json::Map<String, Value>,
-    result_id: &str,
-    result_sha256: &str,
-    ties: Vec<TieEvent>,
-    frontier_map: Option<IdOnly>,
-) -> Result<(RunRecordDoc, String), EngineError> {
-    let ts = normalize_timestamp_utc(timestamp_utc)?;
-    let outputs_no_run = RunOutputsNoRunHash {
-        result_id: result_id.to_string(),
-        result_sha256: result_sha256.to_string(),
-        frontier_map_id: frontier_map.as_ref().map(|x| x.id.clone()),
-        frontier_map_sha256: frontier_map.as_ref().map(|x| x.sha256.clone()),
-    };
-
-    let noid = RunRecordNoId {
-        timestamp_utc: ts.clone(),
-        formula_id: formula_id.to_string(),
-        determinism,
-        inputs,
-        vars_effective,
-        outputs: outputs_no_run,
-        ties, // now carried through
-    };
-
+fn finalize_run_record(noid: RunRecordNoId) -> Result<(RunRecordDoc, String), EngineError> {
     // Hash the canonical RunRecord (without run_id) to derive run_id.
     let run_bytes = to_canonical_bytes(&noid)?;
     let run_hash = sha256_hex(&run_bytes);
-    let run_id = format!("RUN:{ts}-{run_hash}");
+    let run_id = format!("RUN:{}-{run_hash}", noid.timestamp_utc);
 
     let outputs = RunOutputs {
-        result_id: result_id.to_string(),
-        result_sha256: result_sha256.to_string(),
+        result_id: noid.outputs.result_id,
+        result_sha256: noid.outputs.result_sha256,
         run_record_sha256: run_hash.clone(),
-        frontier_map_id: frontier_map.as_ref().map(|x| x.id.clone()),
-        frontier_map_sha256: frontier_map.as_ref().map(|x| x.sha256.clone()),
+        frontier_map_id: noid.outputs.frontier_map_id,
+        frontier_map_sha256: noid.outputs.frontier_map_sha256,
     };
 
     let with_id = RunRecordDoc {
         run_id,
-        timestamp_utc: ts,
-        formula_id: formula_id.to_string(),
+        timestamp_utc: noid.timestamp_utc,
+        formula_id: noid.formula_id,
         determinism: noid.determinism,
         inputs: noid.inputs,
         vars_effective: noid.vars_effective,
@@ -339,7 +315,10 @@ fn finalize_run_record(
 
 /// Convenience helper to wrap an already-finalized artifact into IdOnly.
 fn id_only(id: &str, sha256: &str) -> IdOnly {
-    IdOnly { id: id.to_string(), sha256: sha256.to_string() }
+    IdOnly {
+        id: id.to_string(),
+        sha256: sha256.to_string(),
+    }
 }
 
 /// ----- Public bundle for orchestration results (returned by part 2 functions) -----
@@ -359,7 +338,6 @@ pub struct BuildOutputs {
 use std::fs::{create_dir_all, File};
 use std::io::Write;
 use std::path::Path;
-use serde_json::{self as json, Value};
 
 /// Inputs to build all canonical artifacts for a run.
 #[derive(Debug, Clone)]
@@ -399,10 +377,17 @@ pub fn build_artifacts(inp: OrchestrationInputs) -> Result<BuildOutputs, EngineE
     let rng_seed = match tie_policy {
         TiePolicy::DeterministicOrder => None, // never echo a seed in deterministic policy
         TiePolicy::Random => {
-            if inp.ties.is_empty() { None } else { inp.determinism.rng_seed }
+            if inp.ties.is_empty() {
+                None
+            } else {
+                inp.determinism.rng_seed
+            }
         }
     };
-    let determinism = Determinism { tie_policy, rng_seed };
+    let determinism = Determinism {
+        tie_policy,
+        rng_seed,
+    };
 
     // --- Build Result (NoId → WithId) ---
     let created_at = normalize_timestamp_utc(&inp.timestamp_utc)?; // also used in RUN prefix
@@ -422,21 +407,22 @@ pub fn build_artifacts(inp: OrchestrationInputs) -> Result<BuildOutputs, EngineE
     let (result_doc, result_sha256) = finalize_result(&result_noid)?;
 
     // --- Optional Frontier Map ---
-    let (frontier_doc_opt, frontier_sha_opt, frontier_idonly_opt) = if let Some(entries) = inp.frontier_entries {
-        if entries.is_empty() {
-            (None, None, None)
+    let (frontier_doc_opt, frontier_sha_opt, frontier_idonly_opt) =
+        if let Some(entries) = inp.frontier_entries {
+            if entries.is_empty() {
+                (None, None, None)
+            } else {
+                let fm_noid = FrontierMapNoId {
+                    created_at: created_at.clone(),
+                    entries,
+                };
+                let (fm_doc, fm_sha) = finalize_frontier(&fm_noid)?;
+                let idonly = id_only(&fm_doc.id, &fm_sha);
+                (Some(fm_doc), Some(fm_sha), Some(idonly))
+            }
         } else {
-            let fm_noid = FrontierMapNoId {
-                created_at: created_at.clone(),
-                entries,
-            };
-            let (fm_doc, fm_sha) = finalize_frontier(&fm_noid)?;
-            let idonly = id_only(&fm_doc.id, &fm_sha);
-            (Some(fm_doc), Some(fm_sha), Some(idonly))
-        }
-    } else {
-        (None, None, None)
-    };
+            (None, None, None)
+        };
 
     // --- Inputs echo for RunRecord (nested digest shape) ---
     let inputs_echo = InputsEcho {
@@ -445,27 +431,33 @@ pub fn build_artifacts(inp: OrchestrationInputs) -> Result<BuildOutputs, EngineE
     };
 
     // --- Build RunRecord (NoId → WithId) ---
-    let vars_effective = inp.vars_effective;
-    let (run_record_doc, run_record_sha256) = finalize_run_record(
-        &created_at,
-        &fid,
+    let (run_record_doc, run_record_sha256) = finalize_run_record(RunRecordNoId {
+        timestamp_utc: created_at.clone(),
+        formula_id: fid.clone(),
         determinism,
-        inputs_echo,
-        vars_effective,
-        &result_doc.id,
-        &result_sha256,
-        inp.ties.clone(),           // pass ties through
-        frontier_idonly_opt,
-    )?;
+        inputs: inputs_echo,
+        vars_effective: inp.vars_effective,
+        outputs: RunOutputsNoRunHash {
+            result_id: result_doc.id.clone(),
+            result_sha256: result_sha256.clone(),
+            frontier_map_id: frontier_idonly_opt.as_ref().map(|x| x.id.clone()),
+            frontier_map_sha256: frontier_idonly_opt.map(|x| x.sha256),
+        },
+        ties: inp.ties.clone(),
+    })?;
 
     // --- Self-verify (spec S6): cross-check IDs and FID consistency ---
     // 1) FID must match between Result and RunRecord.
     if result_doc.formula_id != fid || run_record_doc.formula_id != fid {
-        return Err(EngineError::Spec("formula_id mismatch across artifacts".into()));
+        return Err(EngineError::Spec(
+            "formula_id mismatch across artifacts".into(),
+        ));
     }
     // 2) RES: id must be "RES:<sha256_of_result_noid>"
-    if !result_doc.id.starts_with("RES:") || &result_doc.id[4..] != result_sha256 {
-        return Err(EngineError::Internal("Result ID does not match canonical bytes".into()));
+    if result_doc.id.strip_prefix("RES:") != Some(result_sha256.as_str()) {
+        return Err(EngineError::Internal(
+            "Result ID does not match canonical bytes".into(),
+        ));
     }
     // 3) RUN: id must be "RUN:<timestamp>-<sha256_of_runrecord_noid>"
     if !run_record_doc.run_id.starts_with("RUN:") {
@@ -473,7 +465,9 @@ pub fn build_artifacts(inp: OrchestrationInputs) -> Result<BuildOutputs, EngineE
     }
     let expect_prefix = format!("RUN:{}-", created_at);
     if !run_record_doc.run_id.starts_with(&expect_prefix) {
-        return Err(EngineError::Internal("RunRecord timestamp prefix mismatch".into()));
+        return Err(EngineError::Internal(
+            "RunRecord timestamp prefix mismatch".into(),
+        ));
     }
     if run_record_doc.outputs.run_record_sha256 != run_record_sha256 {
         return Err(EngineError::Internal("RunRecord SHA mismatch".into()));
@@ -481,14 +475,17 @@ pub fn build_artifacts(inp: OrchestrationInputs) -> Result<BuildOutputs, EngineE
     // 4) RNG echo rule: if random policy and ties non-empty → rng_seed must be Some.
     if tie_policy == TiePolicy::Random {
         let has_rng = !inp.ties.is_empty();
-        match run_record_doc.determinism.rng_seed {
-            Some(_) if has_rng => {},                  // ok
-            None if !has_rng => {},                    // ok
-            Some(_) if !has_rng => {
-                return Err(EngineError::Spec("rng_seed echoed but no random tie occurred".into()))
+        match (run_record_doc.determinism.rng_seed, has_rng) {
+            (Some(_), true) | (None, false) => {}
+            (Some(_), false) => {
+                return Err(EngineError::Spec(
+                    "rng_seed echoed but no random tie occurred".into(),
+                ))
             }
-            None if has_rng => {
-                return Err(EngineError::Spec("random tie occurred but rng_seed was not echoed".into()))
+            (None, true) => {
+                return Err(EngineError::Spec(
+                    "random tie occurred but rng_seed was not echoed".into(),
+                ))
             }
         }
     }

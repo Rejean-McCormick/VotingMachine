@@ -9,8 +9,6 @@
 //!   - `cmp_ratio`
 //!   - `ge_percent`
 //!   - `round_nearest_even_int`
-//!   - `percent_one_decimal_tenths`
-//!   - `ge_percent_half_even`
 //!
 //! Extra small conveniences (aligned with `lib.rs` outline):
 //!   - `Ratio` newtype + `new_ratio_checked`
@@ -26,12 +24,14 @@ use core::cmp::Ordering;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NumericError {
     ZeroDenominator,
+    Overflow,
 }
 
 /* --------------------------------- Ratio ---------------------------------- */
 
 /// Exact rational with invariant `den > 0`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Ratio {
     pub num: i128,
     pub den: i128,
@@ -46,17 +46,6 @@ impl Ratio {
 }
 
 /* --------------------------------- GCD ------------------------------------ */
-
-#[inline]
-fn abs_i128_to_u128(x: i128) -> u128 {
-    if x == i128::MIN {
-        (1u128) << 127
-    } else if x < 0 {
-        (-x) as u128
-    } else {
-        x as u128
-    }
-}
 
 #[inline]
 fn gcd_u128(mut a: u128, mut b: u128) -> u128 {
@@ -76,66 +65,78 @@ pub fn simplify(num: i128, den: i128) -> Result<(i128, i128), NumericError> {
     if den == 0 {
         return Err(NumericError::ZeroDenominator);
     }
-    let mut n = num;
-    let mut d = den;
+    let divisor = gcd_u128(num.unsigned_abs(), den.unsigned_abs()) as i128;
+    let n = num / divisor;
+    let d = den / divisor;
     if d < 0 {
-        n = -n;
-        d = -d;
+        return Ok((
+            n.checked_neg().ok_or(NumericError::Overflow)?,
+            d.checked_neg().ok_or(NumericError::Overflow)?,
+        ));
     }
-    let g = gcd_u128(abs_i128_to_u128(n), d as u128) as i128;
-    let n2 = n / g;
-    let d2 = d / g;
-    Ok((n2, d2))
+    Ok((n, d))
 }
 
 /// Overflow-safe compare of a/b vs c/d (total order).
 /// Uses cross-cancel; if risk of overflow remains, falls back to Euclid/CF.
-pub fn cmp_ratio(a_num: i128, a_den: i128, b_num: i128, b_den: i128) -> Result<Ordering, NumericError> {
+pub fn cmp_ratio(
+    a_num: i128,
+    a_den: i128,
+    b_num: i128,
+    b_den: i128,
+) -> Result<Ordering, NumericError> {
     // Normalize
-    let (mut an, ad) = simplify(a_num, a_den)?;
-    let (mut bn, bd) = simplify(b_num, b_den)?;
+    if a_den == 0 || b_den == 0 {
+        return Err(NumericError::ZeroDenominator);
+    }
 
     // Fast sign checks
-    let a_neg = an < 0;
-    let b_neg = bn < 0;
+    let a_neg = a_num != 0 && (a_num < 0) != (a_den < 0);
+    let b_neg = b_num != 0 && (b_num < 0) != (b_den < 0);
     if a_neg != b_neg {
-        return Ok(if a_neg { Ordering::Less } else { Ordering::Greater });
+        return Ok(if a_neg {
+            Ordering::Less
+        } else {
+            Ordering::Greater
+        });
     }
-    // Both negative: compare their absolutes reversed
-    if a_neg && b_neg {
-        an = -an;
-        bn = -bn;
-        return cmp_ratio_nonneg(an, ad, bn, bd).map(|o| o.reverse());
-    }
-    // Both non-negative
-    cmp_ratio_nonneg(an, ad, bn, bd)
+    let ord = cmp_ratio_nonneg(
+        a_num.unsigned_abs(),
+        a_den.unsigned_abs(),
+        b_num.unsigned_abs(),
+        b_den.unsigned_abs(),
+    );
+    Ok(if a_neg { ord.reverse() } else { ord })
 }
 
 /// Compare non-negative rationals (an/ad) vs (bn/bd) with overflow safety.
-fn cmp_ratio_nonneg(an: i128, ad: i128, bn: i128, bd: i128) -> Result<Ordering, NumericError> {
+fn cmp_ratio_nonneg(an: u128, ad: u128, bn: u128, bd: u128) -> Ordering {
     // Quick equality path
     if an == bn && ad == bd {
-        return Ok(Ordering::Equal);
+        return Ordering::Equal;
     }
 
     // Cross-cancel to shrink operands
-    let g1 = gcd_u128(abs_i128_to_u128(an), abs_i128_to_u128(bn)) as i128;
+    let g1 = gcd_u128(an, bn);
+    if g1 == 0 {
+        return Ordering::Equal;
+    }
     let (an, bn) = (an / g1, bn / g1);
-    let g2 = gcd_u128(ad as u128, bd as u128) as i128;
+    let g2 = gcd_u128(ad, bd);
     let (ad, bd) = (ad / g2, bd / g2);
 
     // Try cross-multiplication
     if let (Some(lhs), Some(rhs)) = (an.checked_mul(bd), bn.checked_mul(ad)) {
-        return Ok(lhs.cmp(&rhs));
+        return lhs.cmp(&rhs);
     }
 
     // Fallback: continued-fraction / Euclid-based compare
-    Ok(cmp_by_cf_nonneg(an, ad, bn, bd))
+    cmp_by_cf_nonneg(an, ad, bn, bd)
 }
 
 /// Continued-fraction style comparison for non-negative rationals, no overflow.
-fn cmp_by_cf_nonneg(mut a: i128, mut b: i128, mut c: i128, mut d: i128) -> Ordering {
-    debug_assert!(a >= 0 && b > 0 && c >= 0 && d > 0);
+fn cmp_by_cf_nonneg(mut a: u128, mut b: u128, mut c: u128, mut d: u128) -> Ordering {
+    debug_assert!(b > 0 && d > 0);
     loop {
         let qa = a / b;
         let ra = a % b;
@@ -156,12 +157,8 @@ fn cmp_by_cf_nonneg(mut a: i128, mut b: i128, mut c: i128, mut d: i128) -> Order
         if rc == 0 {
             return Ordering::Greater;
         }
-        // Compare reciprocals: a/b ? c/d  <=>  b/ra ? d/rc, but note the inversion.
-        // Swap to next CF step.
-        a = b;
-        b = ra;
-        c = d;
-        d = rc;
+        // Inversion reverses the order, so swap the two operands.
+        (a, b, c, d) = (d, rc, b, ra);
     }
 }
 
@@ -173,4 +170,56 @@ pub fn ge_percent(a_num: i128, a_den: i128, p: u8) -> Result<bool, NumericError>
 }
 
 /// Banker's rounding of a/b to nearest integer (ties to even).
-pub
+pub fn round_nearest_even_int(num: i128, den: i128) -> Result<i128, NumericError> {
+    let quotient = num.checked_div(den).ok_or(if den == 0 {
+        NumericError::ZeroDenominator
+    } else {
+        NumericError::Overflow
+    })?;
+    let rem = (num % den).unsigned_abs();
+    let half = rem.cmp(&(den.unsigned_abs() - rem));
+    if half == Ordering::Greater || (half == Ordering::Equal && quotient % 2 != 0) {
+        Ok(quotient + if (num < 0) == (den < 0) { 1 } else { -1 })
+    } else {
+        Ok(quotient)
+    }
+}
+
+pub fn new_ratio_checked(num: i128, den: i128) -> Result<Ratio, NumericError> {
+    Ratio::new_ratio_checked(num, den)
+}
+
+pub fn compare_ratio_half_even(a: &Ratio, b: &Ratio) -> Ordering {
+    cmp_ratio(a.num, a.den, b.num, b.den).expect("ratios have nonzero denominators")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ties_round_to_even_for_both_signs() {
+        for (num, den, want) in [(5, 2, 2), (7, 2, 4), (-5, 2, -2), (7, -2, -4), (3, 4, 1)] {
+            assert_eq!(round_nearest_even_int(num, den), Ok(want));
+        }
+        assert_eq!(
+            round_nearest_even_int(i128::MIN, -1),
+            Err(NumericError::Overflow)
+        );
+        assert_eq!(
+            round_nearest_even_int(1, 0),
+            Err(NumericError::ZeroDenominator)
+        );
+    }
+
+    #[test]
+    fn exact_comparison_handles_overflow_and_reciprocal_order() {
+        let max = i128::MAX;
+        assert_eq!(
+            cmp_ratio(max, max - 1, max - 1, max - 2),
+            Ok(Ordering::Less)
+        );
+        assert_eq!(cmp_ratio(i128::MIN, -1, max, 1), Ok(Ordering::Greater));
+        assert_eq!(cmp_ratio(0, 2, 0, -1), Ok(Ordering::Equal));
+    }
+}
